@@ -6,8 +6,10 @@ import hmac
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Mapping, Protocol
+from typing import Final, Mapping, Protocol, Sequence
 from urllib.parse import urlsplit
+
+import httpx
 
 from bdencode import __version__
 
@@ -90,6 +92,39 @@ def is_permanent_http_rejection(status: int) -> bool:
     """A client error that a retry of the same request cannot fix."""
 
     return 400 <= status < 500 and status not in {408, 429}
+
+
+_MARKUP_RE: Final = re.compile(
+    r"<(script|style|head)\b.*?</\1\s*>|<[^>]*>", re.IGNORECASE | re.DOTALL
+)
+
+
+def host_rejection_detail(
+    response: httpx.Response, *, secrets: Sequence[str | None] = ()
+) -> str:
+    """The host's own words about a refused upload, as ``": text"`` or ``""``.
+
+    Bounded, on one line, without markup and without the given credentials.
+    """
+
+    text = ""
+    try:
+        document = response.json()
+    except ValueError:
+        text = _MARKUP_RE.sub(" ", response.text[:20_000])
+    else:
+        error = document.get("error") if isinstance(document, dict) else None
+        if isinstance(error, dict):
+            error = error.get("message")
+        if isinstance(error, str):
+            text = error
+        elif isinstance(document, str):
+            text = document
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    text = " ".join(text.split())[:300]
+    return f": {text}" if text else ""
 
 
 @dataclass(frozen=True, slots=True)

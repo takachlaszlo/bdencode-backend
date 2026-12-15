@@ -25,8 +25,9 @@ from .image_upload import (
 class ImgBBClient:
     provider_name = "imgbb"
     endpoint = "https://api.imgbb.com/1/upload"
-    # ImgBB rejects larger files ("File too big - max 32 MB").
-    max_upload_bytes = 32 * 1024 * 1024
+    # ImgBB rejects larger files ("File too big - max 32 MB").  Its MB is
+    # decimal: it took a 31,465,345-byte PNG and refused a 32,734,885-byte one.
+    max_upload_bytes = 32 * 1000 * 1000
     # Every upload opens its own HTTP client, so a few may run at once.
     supports_parallel_upload = True
 

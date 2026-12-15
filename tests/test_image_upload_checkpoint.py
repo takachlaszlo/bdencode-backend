@@ -2,14 +2,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import httpx
 import pytest
 
+from bdencode.qc.freeimage import FreeimageClient
 from bdencode.qc.image_upload import (
     UploadedImage,
+    host_rejection_detail,
     infer_upload_provider,
     parse_uploaded_image,
     parse_uploaded_image_checkpoint,
 )
+from bdencode.qc.imgbb import ImgBBClient
 
 
 DIGEST = "a" * 64
@@ -276,3 +280,32 @@ def test_catbox_checkpoint_requires_identical_direct_and_viewer_urls() -> None:
 
     with pytest.raises(ValueError, match="must match"):
         parse_uploaded_image(entry, expected_local_sha256=DIGEST)
+
+
+def test_decimal_host_limits() -> None:
+    # ImgBB took a 31,465,345-byte PNG and refused a 32,734,885-byte one.
+    assert 31_465_345 <= ImgBBClient.max_upload_bytes < 32_734_885
+    assert FreeimageClient.max_upload_bytes == 64_000_000
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (httpx.Response(412, text="Invalid uploader\n"), ": Invalid uploader"),
+        (
+            httpx.Response(
+                403,
+                text="<html><head><title>x</title></head><body><h1>Blocked</h1> by my-hash</body></html>",
+            ),
+            ": Blocked by <redacted>",
+        ),
+        (
+            httpx.Response(400, json={"error": {"message": "File too large", "code": 1}}),
+            ": File too large",
+        ),
+        (httpx.Response(400, json={"status": 400}), ""),
+        (httpx.Response(412), ""),
+    ],
+)
+def test_host_rejection_detail_is_short_and_secret_free(response, expected) -> None:
+    assert host_rejection_detail(response, secrets=("my-hash", None, "")) == expected

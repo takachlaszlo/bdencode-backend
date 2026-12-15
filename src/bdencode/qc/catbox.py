@@ -17,6 +17,7 @@ from .image_upload import (
     UPLOAD_USER_AGENT,
     ImageUploadError,
     UploadedImage,
+    host_rejection_detail,
     is_permanent_http_rejection,
 )
 
@@ -92,7 +93,8 @@ class CatboxClient:
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 raise ImageUploadError(
-                    f"Catbox HTTP {status}",
+                    f"Catbox HTTP {status}"
+                    + host_rejection_detail(exc.response, secrets=(userhash,)),
                     provider=self.provider_name,
                     allow_fallback=status == 429,
                     provider_may_have_committed=status >= 500,

@@ -615,7 +615,7 @@ def _sd_notify(message: str) -> bool:
     return True
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, *, progress: Callable[[int], None] | None = None) -> str:
     """Hash immutable stage inputs once per observed filesystem generation.
 
     A BD reference can be tens of gigabytes.  Re-reading it for every audio-QC
@@ -634,9 +634,37 @@ def sha256_file(path: Path) -> str:
     )
     value = _HASH_CACHE.get(key)
     if value is None:
-        value = _uncached_sha256_file(resolved)
+        value = (
+            _uncached_sha256_file(resolved)
+            if progress is None
+            else _uncached_sha256_file(resolved, progress=progress)
+        )
         _HASH_CACHE[key] = value
     return value
+
+
+@contextlib.contextmanager
+def _watch_copy(
+    destination: Path, report: Callable[[int], None], *, interval: float = 1.0
+) -> Iterator[None]:
+    """Report the growing size of ``destination`` while the body copies to it."""
+
+    finished = threading.Event()
+
+    def poll() -> None:
+        while not finished.wait(interval):
+            try:
+                report(destination.stat().st_size)
+            except OSError:
+                continue
+
+    watcher = threading.Thread(target=poll, name="copy-progress", daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        finished.set()
+        watcher.join()
 
 
 def _quick_source_fingerprint(path: Path) -> dict[str, Any]:
@@ -3753,7 +3781,7 @@ class PipelineWorker:
             with self._step(paths, "comparison", ("Összehasonlítás", "Comparison")):
                 self._comparison_with_retries(job, paths)
         elif job.state is JobState.UPLOADING:
-            with self._step(paths, "upload", ("Képfeltöltés és lezárás", "Image upload and finalization")):
+            with self._step(paths, "upload", ("Képfeltöltés", "Image upload")):
                 self._upload_with_retries(job, paths)
         return self.database.get_job(job.id)
 
@@ -3885,6 +3913,16 @@ class PipelineWorker:
                     ),
                 )
                 self._wait_before_upload_retry(job.id, delay)
+
+    def _begin_publish_step(self, paths: JobPaths) -> None:
+        """Close the upload step: the images are up, the release is copied next.
+
+        The surrounding ``_step`` then finishes this step with its outcome.
+        """
+
+        live = self._live(paths)
+        live.finish("done")
+        live.start("publish", ("A kész kiadás másolása", "Copying the finished release"))
 
     def _wait_before_upload_retry(self, job_id: str, seconds: float) -> None:
         waited = 0.0
@@ -10866,6 +10904,7 @@ class PipelineWorker:
             },
             bbcode_outputs,
         )
+        self._begin_publish_step(paths)
         self._stop_at_operator_boundary(job.id)
 
         # Upload adapters are external code and may run for minutes.  Re-open
@@ -13660,6 +13699,7 @@ class PipelineWorker:
             },
             bbcode_outputs,
         )
+        self._begin_publish_step(paths)
         self._stop_at_operator_boundary(job.id)
         # Upload adapters are external code: re-check everything published.
         if (
@@ -13842,7 +13882,13 @@ class PipelineWorker:
                     if isinstance(manifest_pairs, list)
                     else None,
                 )
-                pending = [png for png in to_upload if png.name not in uploaded]
+                # The largest image goes first: if a host refuses it for its
+                # size, nothing is there yet and the next host can take all.
+                pending = sorted(
+                    (png for png in to_upload if png.name not in uploaded),
+                    key=lambda png: png.stat().st_size,
+                    reverse=True,
+                )
                 live = self._live(paths)
                 if pending:
                     clients = self._image_upload_clients()
@@ -13878,7 +13924,7 @@ class PipelineWorker:
                     # must take the largest pending image (UHD comparison PNGs
                     # exceed ImgBB's 32 MB).  Choose such a host up front; a
                     # host that cannot take it is not worth a retry.
-                    largest = max(pending, key=lambda png: png.stat().st_size)
+                    largest = pending[0]
                     largest_bytes = largest.stat().st_size
 
                     def fits(candidate: ImageUploadClient) -> bool:
@@ -13912,6 +13958,7 @@ class PipelineWorker:
                         )
 
                     fallback_failures: list[str] = []
+                    all_rejected = True
                     finished = False
                     for client in candidates:
                         provider_name = str(client.provider_name).strip().lower()
@@ -14002,8 +14049,17 @@ class PipelineWorker:
                             # A provider is immutable after its first success.
                             # This preserves retry checkpoints and guarantees a
                             # single host for the complete BBCode package.
-                            if provider_lock == provider_name or not exc.allow_fallback:
+                            # A definitive refusal of the first image stored
+                            # nothing either, so the automatic chain goes on.
+                            refused = (
+                                exc.permanent
+                                and selection.image_upload_provider == "auto"
+                            )
+                            if provider_lock == provider_name or not (
+                                exc.allow_fallback or refused
+                            ):
                                 raise
+                            all_rejected = all_rejected and exc.permanent
                             fallback_failures.append(
                                 f"{provider_name}: {sanitize_text(str(exc))[:400]}"
                             )
@@ -14016,6 +14072,17 @@ class PipelineWorker:
                                     {"schema_version": 2, "images": uploaded},
                                 )
                                 raise
+                            self.database.add_event(
+                                EventCreate(
+                                    job_id=job.id,
+                                    kind="worker.image-upload-fallback",
+                                    message=(
+                                        "image host skipped: "
+                                        f"{fallback_failures[-1]}"
+                                    ),
+                                    payload={"provider": provider_name},
+                                )
+                            )
                     if not finished:
                         # Every candidate failed before committing an image and
                         # explicitly allowed fallback.  Clear the current-run
@@ -14026,6 +14093,8 @@ class PipelineWorker:
                             {"schema_version": 2, "images": uploaded},
                         )
                         detail = "; ".join(fallback_failures)
+                        if all_rejected:
+                            raise ImageUploadError(detail, permanent=True)
                         raise ImageUploadError(
                             "all image upload providers are temporarily unavailable"
                             + (f": {detail}" if detail else "")
@@ -14167,8 +14236,31 @@ class PipelineWorker:
                     f"completed output already exists with different content: {final_output}"
                 )
             temporary_output = completed / f".{selection.output_name}.mkv.partial"
-            shutil.copy2(paths.muxed_output, temporary_output)
-            if sha256_file(temporary_output) != finalize_inputs["mux_sha256"]:
+            # Tens of gigabytes: the copy and its verification take minutes.
+            live = self._live(paths)
+            total = max(1, paths.muxed_output.stat().st_size)
+
+            def report(done: int, *, offset: float, hu: str, en: str) -> None:
+                live.update(
+                    offset + 0.5 * min(1.0, done / total),
+                    detail=(
+                        f"{hu}: {done / 1e9:.1f} / {total / 1e9:.1f} GB".replace(".", ","),
+                        f"{en}: {done / 1e9:.1f} / {total / 1e9:.1f} GB",
+                    ),
+                )
+
+            with _watch_copy(
+                temporary_output,
+                lambda done: report(done, offset=0.0, hu="Másolás", en="Copying"),
+            ):
+                shutil.copy2(paths.muxed_output, temporary_output)
+            copied_sha256 = sha256_file(
+                temporary_output,
+                progress=lambda done: report(
+                    done, offset=0.5, hu="A másolat ellenőrzése", en="Verifying the copy"
+                ),
+            )
+            if copied_sha256 != finalize_inputs["mux_sha256"]:
                 temporary_output.unlink(missing_ok=True)
                 raise RuntimeError("completed output copy failed hash verification")
             os.replace(temporary_output, final_output)
