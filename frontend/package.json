@@ -1,7 +1,7 @@
 {
   "name": "bdencode-frontend",
   "private": true,
-  "version": "4.3.6",
+  "version": "4.3.7",
   "type": "module",
   "engines": {
     "node": ">=22.22.0"
@@ -19,7 +19,7 @@
     "lucide-react": "^0.539.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "react-router": "8.3.0"
+    "react-router": "8.5.1"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "6.9.1",

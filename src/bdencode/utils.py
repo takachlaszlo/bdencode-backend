@@ -7,14 +7,25 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
 
-def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+def sha256_file(
+    path: Path,
+    chunk_size: int = 1024 * 1024,
+    *,
+    progress: Callable[[int], None] | None = None,
+) -> str:
+    """Hash a file; ``progress`` gets the number of bytes read so far."""
+
     digest = hashlib.sha256()
+    done = 0
     with path.open("rb") as handle:
         while chunk := handle.read(chunk_size):
             digest.update(chunk)
+            if progress is not None:
+                done += len(chunk)
+                progress(done)
     return digest.hexdigest()
 
 

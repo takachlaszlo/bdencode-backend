@@ -21,6 +21,7 @@ import bdencode.worker as worker_module
 from bdencode.api import create_app
 from bdencode.config import Settings
 from bdencode.db import Database
+from bdencode.live_progress import read_live
 from bdencode.media.bluray import (
     ContentKind,
     DiscKind,
@@ -4728,6 +4729,97 @@ def test_a_definitive_host_rejection_asks_for_review_not_a_retry(context):
     assert result.state is JobState.NEEDS_REVIEW
     assert "the image host rejected the upload" in (result.status_message or "")
     assert "invalid API key" in (result.status_message or "")
+
+
+def test_the_largest_image_is_uploaded_first(context):
+    client = _FakeUploadClient("imgbb")
+    sizes: list[int] = []
+    client.on_call = lambda path: sizes.append(path.stat().st_size)
+    worker, uploading, _paths = _advance_to_uploading(context, (lambda: client,))
+
+    assert worker.process_job(uploading).state is JobState.COMPLETED
+    assert len(sizes) > 1
+    assert sizes == sorted(sizes, reverse=True)
+
+
+def test_automatic_upload_moves_on_when_a_host_refuses_the_first_image(context):
+    # Scarecrow: ImgBB refused a 32.7 MB PNG and Catbox answered HTTP 412.
+    refusing = _FakeUploadClient(
+        "imgbb",
+        fail_on_call=1,
+        failure_message="ImgBB HTTP 400: File too big - max 32 MB",
+        permanent=True,
+    )
+    blocked = _FakeUploadClient(
+        "catbox", fail_on_call=1, failure_message="Catbox HTTP 412", permanent=True
+    )
+    working = _FakeUploadClient("freeimage")
+    worker, uploading, paths = _advance_to_uploading(
+        context,
+        (lambda: refusing, lambda: blocked, lambda: working),
+    )
+
+    result = worker.process_job(uploading)
+
+    assert result.state is JobState.COMPLETED
+    assert len(refusing.calls) == len(blocked.calls) == 1
+    checkpoint = _read_upload_checkpoint(paths)
+    assert checkpoint["provider"] == "freeimage"
+    assert {item["provider"] for item in checkpoint["images"].values()} == {"freeimage"}
+    skipped = [
+        event.message
+        for event in worker.database.list_events(job_id=uploading.id, limit=1000)
+        if event.kind == "worker.image-upload-fallback"
+    ]
+    assert any("File too big" in message for message in skipped)
+    assert any("HTTP 412" in message for message in skipped)
+
+
+def test_every_host_refusing_the_first_image_asks_for_review(context):
+    hosts = [
+        _FakeUploadClient(
+            name, fail_on_call=1, failure_message=f"{name} says no", permanent=True
+        )
+        for name in ("imgbb", "catbox")
+    ]
+    worker, uploading, paths = _advance_to_uploading(
+        context, tuple((lambda host=host: host) for host in hosts)
+    )
+
+    result = worker.process_job(uploading)
+
+    assert result.state is JobState.NEEDS_REVIEW
+    assert "imgbb says no" in (result.status_message or "")
+    assert "catbox says no" in (result.status_message or "")
+    assert _read_upload_checkpoint(paths)["images"] == {}
+
+
+def test_a_manually_chosen_host_refusing_the_first_image_asks_for_review(context):
+    selected = _FakeUploadClient(
+        "catbox", fail_on_call=1, failure_message="Catbox HTTP 412", permanent=True
+    )
+    other = _FakeUploadClient("freeimage")
+    worker, uploading, _paths = _advance_to_uploading(
+        context,
+        (lambda: selected, lambda: other),
+        image_upload_provider="catbox",
+    )
+
+    assert worker.process_job(uploading).state is JobState.NEEDS_REVIEW
+    assert other.calls == []
+
+
+def test_copying_the_release_is_its_own_step(context):
+    worker, uploading, paths = _advance_to_uploading(
+        context, (lambda: _FakeUploadClient("imgbb"),)
+    )
+
+    assert worker.process_job(uploading).state is JobState.COMPLETED
+    steps = read_live(paths.live)["timeline"]
+    assert [(step["key"], step["outcome"]) for step in steps[-2:]] == [
+        ("upload", "done"),
+        ("publish", "done"),
+    ]
 
 
 def test_a_manual_host_too_small_for_an_image_asks_for_review(context):

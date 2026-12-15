@@ -18,6 +18,7 @@ from .image_upload import (
     UPLOAD_USER_AGENT,
     ImageUploadError,
     UploadedImage,
+    host_rejection_detail,
     is_permanent_http_rejection,
 )
 
@@ -25,8 +26,8 @@ from .image_upload import (
 class FreeimageClient:
     provider_name = "freeimage"
     endpoint = "https://freeimage.host/api/1/upload"
-    # Freeimage.host's per-file limit.
-    max_upload_bytes = 64 * 1024 * 1024
+    # Freeimage.host's per-file limit (64 MB), read as decimal like ImgBB's.
+    max_upload_bytes = 64 * 1000 * 1000
     # Every upload opens its own HTTP client, so a few may run at once.
     supports_parallel_upload = True
 
@@ -86,7 +87,8 @@ class FreeimageClient:
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 raise ImageUploadError(
-                    f"Freeimage HTTP {status}",
+                    f"Freeimage HTTP {status}"
+                    + host_rejection_detail(exc.response, secrets=(key,)),
                     provider=self.provider_name,
                     allow_fallback=status == 429,
                     provider_may_have_committed=status >= 500,
