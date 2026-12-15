@@ -246,3 +246,38 @@ def test_a_fitted_english_srt_counts_as_the_required_subtitle() -> None:
         ]
     assert "aither_english_subtitles" in found()
     assert "aither_english_subtitles" not in found(_source("ita", subtitle="eng"))
+
+
+def test_flac_from_a_lossy_track_is_reported_for_both_trackers() -> None:
+    playlist = PlaylistCandidate(
+        "00800",
+        6000.0,
+        streams=(
+            audio("dts", "dts", 2, profile="DTS", roles=(TrackRole.MAIN,)),
+            audio("dtshd", "dts", 2, profile="DTS-HD MA", roles=(TrackRole.MAIN,)),
+            audio("unknown", "cook", 2, roles=(TrackRole.MAIN,)),
+        ),
+    )
+
+    def found(profile: TrackerProfile, stream: str, action: str) -> bool:
+        tracks = [pick(stream, action, 1, "eng")]
+        return "lossy_to_flac" in [
+            item.code
+            for item in tracker_findings(profile, encoder="x265", playlist=playlist, tracks=tracks)
+        ]
+
+    for profile in (TrackerProfile.AITHER, TrackerProfile.NCORE):
+        assert found(profile, "dts", "flac")
+        assert found(profile, "dts", "flac16")
+        assert not found(profile, "dts", "copy")
+        assert not found(profile, "dtshd", "flac16")
+        assert not found(profile, "unknown", "flac")
+
+
+def test_aither_1080p_suggests_no_other_codec_for_a_lossy_source() -> None:
+    playlist = _encode_playlist(1080)
+    tracks = [pick("en-dd", "flac", 1, "eng")]
+    found = tracker_findings(
+        TrackerProfile.AITHER, encoder="x264", playlist=playlist, tracks=tracks, content_type="FILM"
+    )
+    assert [item.code for item in found] == ["lossy_to_flac"]

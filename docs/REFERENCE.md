@@ -143,7 +143,7 @@ Ha a Git már telepítve van, nyiss PowerShellt, és futtasd:
 
 ```powershell
 cd C:\
-git clone --branch main https://github.com/accofil/bdencode-backend.git BDEncode
+git clone --branch main https://github.com/takachlaszlo/bdencode-backend.git BDEncode
 cd C:\BDEncode
 ```
 
@@ -259,7 +259,7 @@ sudo apt-get install -y git tmux
 
 ```bash
 cd ~
-git clone --branch main https://github.com/accofil/bdencode-backend.git
+git clone --branch main https://github.com/takachlaszlo/bdencode-backend.git
 cd ~/bdencode-backend
 ```
 
@@ -1171,7 +1171,7 @@ A `status.json` `state` mezője: `up_to_date`, `update_available`, `manual_updat
 A beállítás a `/etc/bdencode/release-update.toml` fájlban van. A telepítő egyszer hozza létre, és utána nem írja felül:
 
 ```toml
-repository = "https://github.com/accofil/bdencode-backend.git"
+repository = "https://github.com/takachlaszlo/bdencode-backend.git"
 automatic_install = true   # false: csak jelzi az új kiadást, a telepítést kézzel végzed
 ```
 

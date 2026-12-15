@@ -73,6 +73,7 @@ import {
   plannedDynamicRange,
   releaseAudio,
   buildFitName,
+  isLossyAudio,
   rememberedNamingStyle,
   rememberedReleaseTag,
   rememberNamingStyle,
@@ -1849,6 +1850,7 @@ function TrackTable({
                 {stream.kind === "subtitle" && selection.action !== "omit" && selection.subtitle_kind === "unknown" && (
                   <div className="track-warning">{t("A forced/full besorolást tartalmi ellenőrzés után kötelező megadni; a forrás flagje önmagában nem elég.", "The forced/full classification must be set after checking the content; the source flag alone is not enough.")}</div>
                 )}
+                {stream.kind === "audio" && (selection.action === "flac" || selection.action === "flac16") && isLossyAudio(stream.codec, stream.codec_profile) && <div className="track-warning">{t("Ez a forrássáv veszteséges: a FLAC nem lesz jobb, csak nagyobb, és a kiadás neve veszteségmentes hangot sugallna. Válaszd a Copy-t.", "This source track is lossy: FLAC makes it larger, not better, and the release name would suggest lossless audio. Choose Copy.")}</div>}
                 {stream.object_audio && AUDIO_TRANSCODE_ACTIONS.has(selection.action) && <div className="track-warning">{t("Átalakításkor az Atmos/DTS:X objektum-metaadat elvész; a csatornaalapú hangsáv marad meg.", "Converting drops the Atmos/DTS:X object metadata; the channel-based audio is kept.")}</div>}
                 {stream.kind === "audio" && stream.channels && stream.channels > 6 && ["ac3", "eac3", "dts"].includes(selection.action) && <div className="track-warning">{t(`A ${stream.channels} csatornás forrás ennél a célnál ellenőrzötten 5.1-re lesz keverve.`, `The ${stream.channels}-channel source is downmixed to 5.1 (verified) for this target.`)}</div>}
                 {stream.kind === "audio" && selection.action === "dts" && /dts/i.test(`${stream.codec} ${stream.codec_profile || ""}`) && /hd/i.test(`${stream.codec} ${stream.codec_profile || ""}`) && <div className="track-target-note">{t("A beágyazott DTS core újrakódolás nélkül lesz kinyerve.", "The embedded DTS core is extracted without re-encoding.")}</div>}

@@ -61,7 +61,7 @@ def test_every_disagreement_is_reported(tmp_path: Path) -> None:
 
 def test_notes_use_absolute_links_for_the_tag(tmp_path: Path) -> None:
     text = release.notes("v2.3.1", make_repo(tmp_path))
-    base = "https://github.com/accofil/bdencode-backend/blob/v2.3.1/"
+    base = "https://github.com/takachlaszlo/bdencode-backend/blob/v2.3.1/"
     assert f"[guide]({base}README.md#x)" in text
     assert f"[api]({base}docs/API.md)" in text and f"[old]({base}docs/RELEASE_2_2.md#a)" in text
     assert "[abs](https://example.org/a)" in text and "[here](#local)" in text

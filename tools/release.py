@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
-REPOSITORY_URL = "https://github.com/accofil/bdencode-backend"
+REPOSITORY_URL = "https://github.com/takachlaszlo/bdencode-backend"
 LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 
 

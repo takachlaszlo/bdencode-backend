@@ -207,7 +207,7 @@ def test_version_strings_are_parsed_strictly() -> None:
 @pytest.mark.parametrize(
     "repository",
     [
-        "https://github.com/accofil/bdencode-backend.git",
+        "https://github.com/takachlaszlo/bdencode-backend.git",
         "https://git.example.org:8443/team/bdencode",
         "file:///srv/mirror/bdencode.git",
     ],
@@ -990,7 +990,7 @@ def test_installer_writes_the_operator_config_once_and_never_leaks_credentials()
     start = installer.index("if ! sudo test -e /etc/bdencode/release-update.toml; then")
     block = installer[start : installer.index("\nfi\n", start)]
     assert 'git -C "$repo_root" remote get-url origin' in block
-    assert "https://github.com/accofil/bdencode-backend.git" in block
+    assert "https://github.com/takachlaszlo/bdencode-backend.git" in block
     assert "automatic_install = true" in block
     assert "sudo chown root:root /etc/bdencode/release-update.toml" in block
     assert "sudo chmod 0644 /etc/bdencode/release-update.toml" in block
@@ -1086,7 +1086,7 @@ def test_installer_origin_filter_accepts_plain_https_urls_only() -> None:
         script = f'[[ "$1" =~ {pattern} ]]'
         return subprocess.run([bash, "-c", script, "bash", url], check=False).returncode == 0
 
-    assert accepted("https://github.com/accofil/bdencode-backend.git")
+    assert accepted("https://github.com/takachlaszlo/bdencode-backend.git")
     assert accepted("https://example.org:8443/a/b")
     for rejected in (
         "https://user:secret@github.com/x/y.git",

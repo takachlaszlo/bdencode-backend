@@ -4,6 +4,7 @@ import {
   buildFitName,
   buildReleaseName,
   buildRemuxName,
+  isLossyAudio,
   plannedDynamicRange,
   releaseAudio,
   remuxReleaseAudio,
@@ -64,6 +65,13 @@ describe("buildReleaseName", () => {
 });
 
 describe("release name inputs", () => {
+  it("knows a lossy source track from a lossless or an unknown one", () => {
+    expect(["DTS", "DTS-HD HRA", null].map((profile) => isLossyAudio("dts", profile))).toEqual([true, true, true]);
+    expect(["ac3", "eac3", "aac", "opus"].every((codec) => isLossyAudio(codec))).toBe(true);
+    expect(isLossyAudio("dts", "DTS-HD MA")).toBe(false);
+    expect(["truehd", "flac", "pcm_bluray", "cook"].some((codec) => isLossyAudio(codec))).toBe(false);
+  });
+
   const stream = (id: string, codec: string, channels: number, extra: Partial<MediaStream> = {}): MediaStream => ({
     id, index: 0, pid: null, kind: "audio", codec, codec_profile: null, language: { bcp47: "en" }, title: null,
     channels, channel_layout: null, sample_rate: 48000, bit_depth: null, default: false, forced: false,

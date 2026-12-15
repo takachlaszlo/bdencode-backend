@@ -52,7 +52,7 @@ DEFAULT_SERVICE_CONFIG = Path("/etc/bdencode/config.toml")
 DEFAULT_SIGNERS_FILE = Path("/etc/bdencode/release-signers")
 WINDOWS_MARKER = Path("/etc/bdencode/windows-managed")
 WSL_NGINX_CONFIG = Path("/etc/nginx/conf.d/bdencode-wsl.conf")
-DEFAULT_REPOSITORY = "https://github.com/accofil/bdencode-backend.git"
+DEFAULT_REPOSITORY = "https://github.com/takachlaszlo/bdencode-backend.git"
 DEFAULT_WINDOWS_PORT = 8787
 RESERVED_API_PORT = 8796
 

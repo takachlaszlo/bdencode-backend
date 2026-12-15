@@ -52,6 +52,8 @@ class _Planned:
     pgs: bool
     source_lossless_stereo: bool
     bit_depth: int | None = None
+    # The source track's codec family when it is a lossy one.
+    lossy_source: str | None = None
 
 
 # Audio an nCore 1080p encode may carry; FLAC/AAC only up to 2.0.
@@ -61,6 +63,8 @@ NCORE_2160P_AUDIO = NCORE_1080P_AUDIO | {"TRUEHD", "DTSHDMA", "DTSHDHRA", "DTSX"
 NCORE_NEEDS_COMPAT = frozenset({"DTS", "TRUEHD", "DTSHDMA", "DTSHDHRA", "DTSX"})
 NCORE_MAX_TRACKS = 16
 _LOSSLESS = frozenset({"TRUEHD", "DTSHDMA", "DTSX", "FLAC", "LPCM"})
+# Named one by one: an unrecognised codec ("OTHER") is not reported as lossy.
+_LOSSY = frozenset({"DTS", "DTSHDHRA", "DD", "DDP", "AAC", "OPUS"})
 _LANGUAGE_NAMES = {
     "hu": "magyar",
     "en": "angol",
@@ -198,6 +202,7 @@ def _planned(
                 pgs="pgs" in stream.codec.casefold(),
                 source_lossless_stereo=source_family in _LOSSLESS
                 and (stream.channels or 0) <= 2,
+                lossy_source=source_family if source_family in _LOSSY else None,
                 bit_depth=16 if item.action is TrackAction.FLAC16 else stream.bit_depth,
             )
         )
@@ -421,12 +426,33 @@ def _ncore(encoder: str, planned: Sequence[_Planned]) -> list[TrackerFinding]:
     return findings
 
 
+def _lossy_to_flac(planned: Sequence[_Planned]) -> list[TrackerFinding]:
+    """FLAC made from a lossy track: larger, no better, and misleadingly named."""
+
+    return [
+        TrackerFinding(
+            "lossy_to_flac",
+            t(
+                f"A(z) {_language_name(item.language)} {_label(item.lossy_source)} sáv veszteséges, "
+                "a FLAC ettől nem lesz jobb, csak nagyobb, és a kiadás neve veszteségmentes hangot "
+                "sugall. Javasolt: Copy, az eredeti sáv változtatás nélkül.",
+                f"The {_language_name(item.language)} {_label(item.lossy_source)} track is lossy: FLAC "
+                "makes it larger, not better, and the release name suggests lossless audio. "
+                "Suggested: Copy, the original track unchanged.",
+            ),
+        )
+        for item in planned
+        if item.codec == "FLAC" and item.lossy_source is not None
+    ]
+
+
 def _aither_encode_audio(audio: Sequence[_Planned]) -> list[TrackerFinding]:
     """Aither's trumping rule for live action encodes up to 1080p."""
 
     findings: list[TrackerFinding] = []
     for item in audio:
-        if item.codec not in _LOSSLESS:
+        # FLAC from a lossy track has its own finding: the original should stay.
+        if item.codec not in _LOSSLESS or item.lossy_source is not None:
             continue
         name = _language_name(item.language)
         if (item.channels or 0) > 2:
@@ -573,13 +599,16 @@ def tracker_findings(
                     "info",
                 ),
             )
-        return tuple(_ncore(encoder, planned))
+        return tuple(_lossy_to_flac(planned) + _ncore(encoder, planned))
     videos = playlist.video_streams
     height = videos[0].video.height if videos and videos[0].video else None
     live_action_1080p = (
         height is not None and height <= 1080 and str(content_type or "").upper() != "ANIME"
     )
-    return tuple(_aither(planned, remux=remux, live_action_1080p=live_action_1080p))
+    return tuple(
+        _lossy_to_flac(planned)
+        + _aither(planned, remux=remux, live_action_1080p=live_action_1080p)
+    )
 
 
 __all__ = [
