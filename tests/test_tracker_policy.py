@@ -276,4 +276,8 @@ def test_flac_from_a_lossy_track_is_reported_for_both_trackers() -> None:
 
 def test_aither_1080p_suggests_no_other_codec_for_a_lossy_source() -> None:
     playlist = _encode_playlist(1080)
-    assert _aither_codes(playlist, pick("en-dd", "flac", 1, "eng")) == ["lossy_to_flac"]
+    tracks = [pick("en-dd", "flac", 1, "eng")]
+    found = tracker_findings(
+        TrackerProfile.AITHER, encoder="x264", playlist=playlist, tracks=tracks, content_type="FILM"
+    )
+    assert [item.code for item in found] == ["lossy_to_flac"]
