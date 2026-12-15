@@ -420,6 +420,19 @@ describe("SelectionWizard", () => {
     expect(screen.getByDisplayValue("Housemaid.2025.2160p.UHD.BluRay.REMUX.DV.HDR.HEVC.TrueHD.7.1.Atmos-TAG")).toBeInTheDocument();
   });
 
+  it("warns when a lossy source track is turned into FLAC", async () => {
+    const user = userEvent.setup();
+    const scan = makeScan();
+    const [video, english] = scan.playlists[0].streams;
+    scan.playlists[0].streams = [video, { ...english, codec: "dts", codec_profile: "DTS", channels: 2, object_audio: false }];
+    renderApp(<SelectionWizard job={makeJob({ state: "AWAITING_SELECTION", settings: {} })} scan={scan} onComplete={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Tovább" }));
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(screen.queryByText(/Ez a forrássáv veszteséges/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "FLAC 16" }));
+    expect(screen.getByText(/Ez a forrássáv veszteséges/)).toBeInTheDocument();
+  });
+
   it("reopens a saved remux selection as a remux", async () => {
     remuxCapabilities(true);
     const job = makeJob({

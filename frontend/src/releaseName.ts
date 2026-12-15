@@ -93,6 +93,13 @@ export function audioCodecFamily(codec: string, profile?: string | null): string
   return "OTHER";
 }
 
+const LOSSY_FAMILIES = new Set(["DTS", "DTSHDHRA", "DD", "DDP", "AAC", "OPUS"]);
+
+/** Whether a source track is known to be lossy; an unrecognised codec is not. Mirrors the backend. */
+export function isLossyAudio(codec: string, profile?: string | null): boolean {
+  return LOSSY_FAMILIES.has(audioCodecFamily(codec, profile));
+}
+
 function trackLanguage(track: TrackSelection, playlist: Playlist): string {
   const stream = playlist.streams.find((item) => item.id === track.stream_id);
   const code = (track.language ?? "").toLowerCase();
