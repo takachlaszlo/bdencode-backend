@@ -18,6 +18,7 @@ On the Scarecrow UHD encode ImgBB refused a single image, the 32.7 MB screenshot
 - In automatic mode a definitive refusal of the first image moves on to the next host. The skipped host and its reason are recorded in the job's events. If every host refuses, the job asks for review and lists the reasons. A host chosen by hand is never switched.
 - The error message includes the text answered by Catbox and Freeimage, without credentials.
 - "Copying the finished release" is its own step with a progress meter.
+- The web UI's `react-router` dependency moved from 8.3.0 to 8.5.1 because of published security advisories.
 
 ## Checklist
 

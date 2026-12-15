@@ -18,6 +18,7 @@ A Scarecrow UHD kódolásánál az ImgBB egyetlen képet utasított vissza: a 32
 - Automatikus módban az első kép végleges visszautasítása után a következő tárhely jön. A kihagyott tárhely és az indoklása bekerül a munka eseményei közé. Ha mindegyik visszautasítja, a munka ellenőrzést kér, és felsorolja az indoklásokat. Kézzel választott tárhelynél nincs váltás.
 - A hibaüzenet tartalmazza a Catbox és a Freeimage szöveges válaszát is, a kulcsok nélkül.
 - „A kész kiadás másolása” külön lépés, folyamatjelzővel.
+- A felület `react-router` függősége 8.3.0-ról 8.5.1-re frissült a közzétett biztonsági hibák miatt.
 
 ## Ellenőrzőlista
 
