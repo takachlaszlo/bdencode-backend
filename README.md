@@ -103,7 +103,7 @@ Windows alatt a BDEncode egy beépített Linux-környezetben (WSL2, Debian) fut,
 
 ### 4.2. A program letöltése
 
-1. Nyisd meg a [projekt GitHub-oldalát](https://github.com/accofil/bdencode-backend).
+1. Nyisd meg a [projekt GitHub-oldalát](https://github.com/takachlaszlo/bdencode-backend).
 2. Kattints a zöld **Code** gombra, majd a **Download ZIP** pontra.
 3. Csomagold ki a ZIP-et egy állandó helyre, például `C:\BDEncode` mappába (a ZIP-en belülről ne indítsd el!).
 
@@ -230,7 +230,7 @@ tmux new -s bdencode
 Töltsd le a programot:
 
 ```bash
-git clone https://github.com/accofil/bdencode-backend.git ~/bdencode-backend
+git clone https://github.com/takachlaszlo/bdencode-backend.git ~/bdencode-backend
 ```
 
 ```bash
@@ -636,7 +636,7 @@ Frissítés előtt várd meg, hogy a futó kódolás befejeződjön.
 
 Ha a válasz `"status":"ok"`-ot tartalmaz, a program fut.
 
-**Hibajelentés:** nyiss egy *issue*-t a [GitHub-oldalon](https://github.com/accofil/bdencode-backend/issues). Írd le, mit csináltál, mi történt, melyik verzió fut (a menü tetején), és másold be a fenti naplók érintett részét. **API-kulcsot, jelszót és credential fájlt soha ne küldj.**
+**Hibajelentés:** nyiss egy *issue*-t a [GitHub-oldalon](https://github.com/takachlaszlo/bdencode-backend/issues). Írd le, mit csináltál, mi történt, melyik verzió fut (a menü tetején), és másold be a fenti naplók érintett részét. **API-kulcsot, jelszót és credential fájlt soha ne küldj.**
 
 ---
 

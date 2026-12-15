@@ -12,3 +12,13 @@ A Scarecrow UHD lemezén csak sima, 1509 kbps-os DTS 2.0 volt. A sávtervben FLA
 - Aither- és nCore-profilnál a **Terv ellenőrzése** is jelzi (`lossy_to_flac`), és a Copy-t javasolja.
 - 1080p-s Aither-encode-on a program veszteséges forrásnál már nem javasol FLAC 16-ot vagy E-AC-3-at.
 - A figyelmeztetés nem állítja meg a munkát. Ismeretlen kodeknél nincs figyelmeztetés.
+
+## A frissítő címe
+
+A projekt GitHub-címe `takachlaszlo/bdencode-backend` lett. A régi `accofil` cím átirányít, de a nevet bárki beregisztrálhatja, és onnantól az ő kódja települhetne frissítésként. A telepítő, a frissítő alapértéke és a dokumentáció már az új címet használja.
+
+A meglévő `/etc/bdencode/release-update.toml` fájlt a frissítés nem írja felül. Ezt minden gépen egyszer át kell írni:
+
+```bash
+sudo sed -i 's#github.com/accofil/bdencode-backend#github.com/takachlaszlo/bdencode-backend#' /etc/bdencode/release-update.toml
+```

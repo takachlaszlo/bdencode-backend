@@ -106,7 +106,7 @@ On Windows, BDEncode runs in a built-in Linux environment (WSL2, Debian), but yo
 
 ### 4.2. Download
 
-1. Open the [project's GitHub page](https://github.com/accofil/bdencode-backend).
+1. Open the [project's GitHub page](https://github.com/takachlaszlo/bdencode-backend).
 2. Click the green **Code** button, then **Download ZIP**.
 3. Unpack the ZIP to a permanent place, for example `C:\BDEncode` (do not start it from inside the ZIP!).
 
@@ -233,7 +233,7 @@ tmux new -s bdencode
 Download the program:
 
 ```bash
-git clone https://github.com/accofil/bdencode-backend.git ~/bdencode-backend
+git clone https://github.com/takachlaszlo/bdencode-backend.git ~/bdencode-backend
 ```
 
 ```bash
@@ -638,7 +638,7 @@ Wait for a running encode to finish before updating.
 
 If the answer contains `"status":"ok"`, the program runs.
 
-**Reporting a bug:** open an *issue* on the [GitHub page](https://github.com/accofil/bdencode-backend/issues). Describe what you did, what happened, which version runs (top of the menu), and paste the relevant part of the logs above. **Never send API keys, passwords or credential files.**
+**Reporting a bug:** open an *issue* on the [GitHub page](https://github.com/takachlaszlo/bdencode-backend/issues). Describe what you did, what happened, which version runs (top of the menu), and paste the relevant part of the logs above. **Never send API keys, passwords or credential files.**
 
 ---
 

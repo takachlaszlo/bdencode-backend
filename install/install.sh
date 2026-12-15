@@ -759,7 +759,7 @@ sudo chmod 0640 /etc/bdencode/release-profiles.json
 if ! sudo test -e /etc/bdencode/release-update.toml; then
     update_repository="$(git -C "$repo_root" remote get-url origin 2>/dev/null || true)"
     if [[ ! "$update_repository" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?/[A-Za-z0-9._~/-]+$ ]]; then
-        update_repository="https://github.com/accofil/bdencode-backend.git"
+        update_repository="https://github.com/takachlaszlo/bdencode-backend.git"
     fi
     sudo tee /etc/bdencode/release-update.toml >/dev/null <<EOF
 # Daily release check (bdencode-update.timer). The newest stable vX.Y.Z tag of this

@@ -19,7 +19,7 @@ IMAGE_UPLOAD_PROVIDERS: Final = frozenset({"imgbb", "catbox", "freeimage"})
 # (the upload verification then always failed), so every host request names
 # the application instead.
 UPLOAD_USER_AGENT: Final = (
-    f"BDEncode/{__version__} (+https://github.com/accofil/bdencode-backend)"
+    f"BDEncode/{__version__} (+https://github.com/takachlaszlo/bdencode-backend)"
 )
 UPLOADED_IMAGE_FIELDS: Final = frozenset(
     {

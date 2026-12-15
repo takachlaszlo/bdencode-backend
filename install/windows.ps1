@@ -6,7 +6,7 @@ param(
     [string]$DistroName = "Debian",
     [string]$LinuxUser,
     [string]$WslLocation = (Join-Path $env:LOCALAPPDATA "BDEncodeWSL\Debian"),
-    [string]$Repository = "https://github.com/accofil/bdencode-backend.git",
+    [string]$Repository = "https://github.com/takachlaszlo/bdencode-backend.git",
     [string]$Branch = "main",
     [switch]$AllowExistingDistro
 )
