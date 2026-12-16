@@ -95,6 +95,43 @@ def test_the_cut_last_packet_at_the_end_of_the_title_is_set_apart() -> None:
     assert joined == ()
 
 
+# Runner (2026): the sound outlasts the picture by 20 s, so the demuxer flags the
+# cut packets after the title's end; a forced subtitle holds FFmpeg's time back.
+INPUT = "  Stream #0:0[0x1011]: Video: hevc (Main 10), yuv420p10le(tv), 3840x2160 [SAR 1:1 DAR 16:9], 24 fps, 24 tbr, 90k tbn\n"
+CUT_SOUND = (
+    "[mpegts @ 0x5] PES packet size mismatch\n"
+    "[mpegts @ 0x5] Packet corrupt (stream = 7, dts = 587321280).\n"
+)
+
+
+def _lagging(frame: int, time: str = "01:30:48.87") -> str:
+    return f"frame={frame} fps=657 q=-1.0 size=42613760KiB time={time} bitrate=64066.8kbits/s speed=25.4x    \r"
+
+
+@pytest.mark.parametrize("time", ["01:30:48.87", "N/A"])
+def test_the_frame_count_places_a_message_when_the_time_lags(time: str) -> None:
+    start = INPUT + "".join(_lagging(frame, time) for frame in range(100_000, 141_025, 1_000))
+    log = start + CUT_SOUND + _lagging(142_219, time)
+
+    remaining, joined = split_clip_join_lines(log, 0, moments=[5925.79], title_seconds=5925.79)
+    assert len(joined) == 2
+    assert classify_media_diagnostics(remaining, context="source") == ()
+
+    # The same messages in the middle of the film stay source damage, also when
+    # only the lagging time is near the end.
+    log = INPUT + _lagging(70_000, "01:38:40.00") + CUT_SOUND + _lagging(71_000, "01:38:41.00") + _lagging(142_219, time)
+    _remaining, joined = split_clip_join_lines(log, 0, moments=[5925.79], title_seconds=5925.79)
+    assert joined == ()
+
+
+def test_the_frame_count_of_an_interrupted_remux_gives_no_time() -> None:
+    # Its last frame is not the title's last: nothing says where it stands.
+    log = INPUT + _lagging(19_000, "N/A") + CUT_SOUND + _lagging(19_226, "N/A")
+
+    _remaining, joined = split_clip_join_lines(log, 0, moments=[5925.79], title_seconds=5925.79)
+    assert joined == ()
+
+
 @pytest.mark.parametrize(
     "jump",
     [

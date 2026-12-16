@@ -1991,6 +1991,10 @@ def _sticky_source_diagnostics(
     )
 
 
+def _number_or_none(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def _clip_join_moments(report: Mapping[str, Any]) -> list[float]:
     """The join times of a verified ``clip-joins.json``, and the title end
     when the strict decode there was clean too."""
@@ -5536,7 +5540,10 @@ class PipelineWorker:
         if report is None:
             return text
         split = split_clip_join_lines(
-            text, len(report["joins"]), moments=_clip_join_moments(report)
+            text,
+            len(report["joins"]),
+            moments=_clip_join_moments(report),
+            title_seconds=_number_or_none(report.get("title_end")),
         )
         return text if split is None else split[0]
 
@@ -5576,8 +5583,8 @@ class PipelineWorker:
         end_messages: list[str] = []
         for log_path in sorted(paths.logs.glob("reference-remux*.log")):
             text = log_path.read_text(encoding="utf-8", errors="replace")
-            split = split_clip_join_lines(text, len(joins), moments=joins)
-            with_end = split_clip_join_lines(text, len(joins), moments=moments)
+            split = split_clip_join_lines(text, len(joins), moments=joins, title_seconds=title_end)
+            with_end = split_clip_join_lines(text, len(joins), moments=moments, title_seconds=title_end)
             if split is None or with_end is None:
                 atomic_write_json(
                     report_path,

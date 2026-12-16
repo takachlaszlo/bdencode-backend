@@ -272,6 +272,8 @@ _JOIN_ARTIFACT = re.compile(
 # FFmpeg's progress record ("frame=  123 fps=... time=00:01:02.34 ...").
 _PROGRESS_RECORD = re.compile(r"^(?:\[[^\]]*\]\s*)*(?:frame=|size=)")
 _PROGRESS_TIME = re.compile(r"\btime=\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
+_PROGRESS_FRAME = re.compile(r"\bframe=\s*(\d+)")
+_INPUT_VIDEO_FPS = re.compile(r"Stream #0:\d+[^\n\r]*: Video: [^\n\r]*?, (\d+(?:\.\d+)?) fps\b")
 
 
 def _jump_kind(record: str) -> str | None:
@@ -292,11 +294,39 @@ def _progress_seconds(record: str) -> float | None:
     return int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3])
 
 
+def _frame_seconds(text: str, records: Sequence[str], title_seconds: float | None) -> list[float] | None:
+    """The playlist time of every progress record from its frame count.
+
+    FFmpeg's ``time=`` is that of the stream furthest behind: a forced subtitle
+    with few captions holds it back by minutes (Runner 2026: 01:30:48 at the end
+    of a 01:38:46 title), or keeps it at N/A.  The frame count does not lag.  It
+    is used only when the log's frames are exactly the title's: an interrupted
+    remux, or a stream counted in fields, gives ``None``.  A record that is not
+    a progress record gets -1.
+    """
+
+    rate = _INPUT_VIDEO_FPS.search(text)
+    if rate is None or title_seconds is None or title_seconds <= 0 or float(rate[1]) <= 0:
+        return None
+    frames = [
+        int(match[1])
+        if _PROGRESS_RECORD.match(record.strip()) and (match := _PROGRESS_FRAME.search(record))
+        else -1
+        for record in records
+    ]
+    total = max(frames, default=-1)
+    # The log rounds the rate (23.98 for 23.976), hence the relative tolerance.
+    if total <= 0 or abs(total / float(rate[1]) - title_seconds) > max(2.0, title_seconds * 0.0005):
+        return None
+    return [value / total * title_seconds if value >= 0 else -1.0 for value in frames]
+
+
 def split_clip_join_lines(
     text: str,
     joins: int,
     *,
     moments: Sequence[float] = (),
+    title_seconds: float | None = None,
     before: int = 2,
     after: int = 2,
     gap: int = 4,
@@ -321,7 +351,9 @@ def split_clip_join_lines(
     two progress records reaches from ``window_before`` seconds ahead of to
     ``window_after`` seconds past a moment belongs to it; that is the span
     :func:`clip_join_decode_command` decodes strictly.  A log without
-    progress records gives no time, and nothing is set apart by time.
+    progress records gives no time, and nothing is set apart by time.  With
+    ``title_seconds``, the playlist's length, the records' frame counts give
+    the time when they can (:func:`_frame_seconds`).
 
     Returns the remaining log and the join messages, or ``None`` when the
     log has more bursts than the playlist has joins: then something other
@@ -350,6 +382,9 @@ def split_clip_join_lines(
     for first, last in bursts:
         inside.update(range(max(0, first - before), min(len(records), last + after + 1)))
     times = [_progress_seconds(record) for record in records]
+    by_frames = _frame_seconds(text, records, title_seconds) if moments else None
+    if by_frames is not None:
+        times = [value if value >= 0 else None for value in by_frames]
     timed = any(value is not None for value in times)
     # The progress time last seen before, and first seen after, each record.
     previous: list[float | None] = []
