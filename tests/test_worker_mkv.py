@@ -186,7 +186,10 @@ def test_the_scan_stage_uses_the_mkv_scanner(context, monkeypatch) -> None:
         command for command in runner.commands
         if command and command[0] == "ffmpeg" and any(str(item).endswith(".wav") or str(item).endswith(".mks") for item in command)
     ]
-    assert window_reads and all(command[command.index("-i") + 1] == str(source.resolve()) for command in window_reads)
+    assert window_reads
+    for command in window_reads:
+        script = Path(command[command.index("-i") + 1]).read_text(encoding="utf-8")
+        assert f"file 'file:{source.resolve().as_posix()}'" in script
 
 
 def test_planner_reads_an_mkv_source_file_directly(context) -> None:

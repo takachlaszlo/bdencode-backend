@@ -279,7 +279,10 @@ def pgs_captions(sup: bytes, limit: int = 64) -> list[tuple[float, int, int, byt
                 width, height = item["width"], item["height"]
                 if 0 < width <= 4096 and 0 < height <= 2304:
                     indexes = _decode_rle(bytes(item["data"]), width, height)
-                    grey = bytes(palette[index] if index else 255 for index in indexes)
+                    # Entry 0 is a colour like any other: on Runner (2026) it
+                    # is the white fill of the letters.  An entry that the
+                    # palette does not define stays transparent.
+                    grey = bytes(palette[index] for index in indexes)
                     captions_found.append((item["pts"], width, height, grey))
                     if len(captions_found) >= limit:
                         break

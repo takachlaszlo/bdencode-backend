@@ -42,6 +42,10 @@ from .inference import SampleWindow, sample_windows
 ANALYSIS_SCHEMA_VERSION = 3
 WINDOW_COUNT = 6
 WINDOW_SECONDS = 30.0
+# The read goes this far past the window, so that streams interleaved a little
+# behind the video still fill it.
+WINDOW_READ_MARGIN_SECONDS = 2.0
+WINDOW_SCRIPT_NAME = "window.ffconcat"
 EVENT_MIN_BYTES = 512
 # Events per sampled minute.  Full subtitles of a feature film measured
 # 10-17/min (La Femme Nikita, three streams); forced ones carry a handful of
@@ -177,6 +181,25 @@ def clip_window(
     return None
 
 
+def window_script(window: ClipWindow) -> str:
+    """An ffconcat script that reads one window of a file and then stops.
+
+    An input ``-t`` ends each stream at that stream's own first packet past the
+    window.  A forced subtitle may have none for half an hour, so one 30 s
+    window of Runner (2026, UHD) read 15 GB and took eleven minutes.
+    ``outpoint`` ends the whole read at the first such packet of any stream.
+    """
+
+    path = window.clip.as_posix().replace("'", "'\\''")
+    end = window.seek_pts_seconds + window.duration_seconds + WINDOW_READ_MARGIN_SECONDS
+    return (
+        "ffconcat version 1.0\n"
+        f"file 'file:{path}'\n"
+        f"inpoint {window.seek_pts_seconds:.3f}\n"
+        f"outpoint {end:.3f}\n"
+    )
+
+
 def clip_window_extract_command(
     window: ClipWindow,
     audio: Sequence[StreamRef],
@@ -185,15 +208,14 @@ def clip_window_extract_command(
     *,
     ffmpeg: str = "ffmpeg",
 ) -> list[str]:
-    """One read of a window from its clip file (``-ss`` is the clip's own PTS)."""
+    """One read of a window from its file, through :func:`window_script`."""
 
     command = [
         ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-y",
         "-err_detect", "ignore_err",
-        "-seek_timestamp", "1",
-        "-ss", f"{window.seek_pts_seconds:.3f}",
+        "-f", "concat", "-safe", "0",
         "-t", f"{window.duration_seconds:.3f}",
-        "-i", str(window.clip),
+        "-i", str(out_dir / WINDOW_SCRIPT_NAME),
     ]
     return command + _window_outputs(audio, subtitles, out_dir)
 
@@ -416,7 +438,12 @@ def analyse_playlist(
     clip_indexes: dict[Path, dict[int, int]] = {}
 
     def window_command(window: SampleWindow, out_dir: Path) -> tuple[list[str], float]:
-        clip = None if single_file else clip_window(disc_root, segments, window)
+        if single_file:
+            clip = ClipWindow(disc_root, window.start_seconds, window.duration_seconds)
+            (out_dir / WINDOW_SCRIPT_NAME).write_text(window_script(clip), encoding="utf-8")
+            command = clip_window_extract_command(clip, audio, subtitles, out_dir)
+            return command, window.duration_seconds
+        clip = clip_window(disc_root, segments, window)
         if clip is None:
             command = window_extract_command(
                 disc_root, playlist_number, window, audio, subtitles, out_dir
@@ -435,6 +462,7 @@ def analyse_playlist(
                 if ref.pid in indexes_in_clip
             ]
 
+        (out_dir / WINDOW_SCRIPT_NAME).write_text(window_script(clip), encoding="utf-8")
         command = clip_window_extract_command(
             clip, in_clip(audio), in_clip(subtitles), out_dir
         )

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
 import wave
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from bdencode.media.inference import SampleWindow
 from bdencode.media.track_analysis import (
@@ -251,7 +256,9 @@ def test_a_remux_file_is_read_by_stream_index(tmp_path: Path) -> None:
     result = analyse_playlist(source, playlist, tmp_path / "work", run=run, detect_language=None)
 
     assert all("-playlist" not in argv and not any(str(a).startswith("bluray:") for a in argv) for argv in reads)
-    assert reads[0][reads[0].index("-i") + 1] == str(source)
+    script = tmp_path / "work" / "window-01" / "window.ffconcat"
+    assert reads[0][reads[0].index("-i") + 1] == str(script)
+    assert f"file 'file:{source.as_posix()}'" in script.read_text(encoding="utf-8")
     assert ["-map", "0:1"] == reads[0][reads[0].index(str(tmp_path / "work" / "window-01" / "audio-1.wav")) - 11:][:2]
     language = result["subtitles"]["subtitle:3"]["language"]
     assert language["status"] == "detected" and language["iso639_2t"] == "eng" and language["method"] == "text"
@@ -401,9 +408,13 @@ def test_a_disc_window_is_read_from_its_clip_by_the_clip_s_stream_indexes(
     assert clip_probes == [str(disc / "BDMV" / "STREAM" / "00004.m2ts")]  # probed once
     for argv in reads:
         assert "-playlist" not in argv
-        assert argv[argv.index("-seek_timestamp") + 1] == "1"
-        assert argv[argv.index("-i") + 1].endswith("00004.m2ts")
-        assert float(argv[argv.index("-ss") + 1]) >= 600.0
+        script = Path(argv[argv.index("-i") + 1]).read_text(encoding="utf-8").splitlines()
+        assert script[1].endswith("00004.m2ts'")
+        inpoint, outpoint = (float(line.split()[1]) for line in script[2:4])
+        # The clip's own clock, and an end for the whole read: a forced
+        # subtitle without a later packet must not read on to the end.
+        assert inpoint >= 600.0
+        assert outpoint == pytest.approx(inpoint + 32.0)
         assert "0:3" in argv and "0:5" in argv
 
 
@@ -412,3 +423,53 @@ def test_a_playlist_read_probes_long_enough_for_a_silent_opening_clip() -> None:
         Path("/discs/Film"), 4, SampleWindow(1386.0), [StreamRef("audio:4352", 4352, 1)], [], Path("/w")
     )
     assert command.index("-analyzeduration") < command.index("-playlist")
+
+
+def test_the_window_script_quotes_the_path() -> None:
+    from bdencode.media.track_analysis import ClipWindow, window_script
+
+    script = window_script(ClipWindow(Path("/discs/It's Film/00001.m2ts"), 1074.063, 30.0))
+    assert script == (
+        "ffconcat version 1.0\n"
+        "file 'file:/discs/It'\\''s Film/00001.m2ts'\n"
+        "inpoint 1074.063\n"
+        "outpoint 1106.063\n"
+    )
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+def test_a_rare_subtitle_does_not_read_the_file_to_its_end(tmp_path: Path) -> None:
+    """The window of a file whose subtitle has one caption, long after it."""
+
+    from bdencode.media.track_analysis import (
+        WINDOW_SCRIPT_NAME,
+        ClipWindow,
+        clip_window_extract_command,
+        window_script,
+    )
+
+    captions = tmp_path / "forced.srt"
+    captions.write_text("1\n00:09:50,000 --> 00:09:52,000\nForced\n", encoding="utf-8")
+    film = tmp_path / "It's a film.mkv"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+         "-i", str(captions), "-map", "0:a", "-map", "1:s", "-t", "600",
+         "-c:a", "pcm_s16le", "-c:s", "srt", str(film)],
+        check=True, stdin=subprocess.DEVNULL,
+    )
+    out = tmp_path / "window-01"
+    out.mkdir()
+    window = ClipWindow(film, 60.0, 30.0)
+    (out / WINDOW_SCRIPT_NAME).write_text(window_script(window), encoding="utf-8")
+    command = clip_window_extract_command(
+        window, [StreamRef("audio:0", 0, 0)], [StreamRef("subtitle:1", 1, 1)], out
+    )
+    result = subprocess.run(
+        [*command[:4], "debug", *command[5:]], check=True, capture_output=True, text=True,
+        errors="replace", stdin=subprocess.DEVNULL,
+    )
+    with wave.open(str(out / "audio-0.wav"), "rb") as handle:
+        seconds = handle.getnframes() / handle.getframerate()
+    assert seconds == pytest.approx(30.0, abs=0.5)
+    read = [int(count) for count in re.findall(r"(\d+) bytes read", result.stderr)]
+    assert read and max(read) < film.stat().st_size / 4
