@@ -3,6 +3,7 @@ source integrity decode beside the encode."""
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import threading
@@ -171,6 +172,40 @@ def test_a_disc_is_copied_byte_for_byte_and_the_copy_is_reused(
 
     source_stage.remove_stage(cache, disc)
     assert not staged.exists()
+
+
+class _FailingReader:
+    """A source whose reads fail with the given error a number of times."""
+
+    def __init__(self, data: bytes, error: int, failures: int) -> None:
+        self.data, self.error, self.failures, self.position = data, error, failures, 0
+
+    def seek(self, offset: int) -> None:
+        self.position = offset
+
+    def read(self, size: int) -> bytes:
+        if self.failures:
+            self.failures -= 1
+            self.position += 3  # an unreliable position after the error
+            raise OSError(self.error, os.strerror(self.error))
+        return self.data[self.position:self.position + size]
+
+
+def test_a_read_that_is_short_of_kernel_memory_is_repeated(monkeypatch: pytest.MonkeyPatch) -> None:
+    pauses: list[float] = []
+    monkeypatch.setattr(source_stage.time, "sleep", pauses.append)
+    reader = _FailingReader(b"0123456789", errno.ENOMEM, 3)
+    assert source_stage._read_block(reader, 4, 4) == b"4567"
+    assert pauses == list(source_stage.READ_RETRY_SECONDS[:3])
+
+    with pytest.raises(OSError) as lasting:
+        source_stage._read_block(_FailingReader(b"0123456789", errno.ENOMEM, 99), 4, 4)
+    assert lasting.value.errno == errno.ENOMEM
+
+    pauses.clear()
+    with pytest.raises(OSError):
+        source_stage._read_block(_FailingReader(b"0123456789", errno.EIO, 1), 4, 4)
+    assert not pauses
 
 
 def test_staging_refuses_when_the_disc_and_the_reserve_do_not_fit(

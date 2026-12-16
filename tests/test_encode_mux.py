@@ -67,6 +67,13 @@ def test_reference_remux_probes_long_enough_for_a_silent_opening_clip() -> None:
     assert probe < command.index("-i")
 
 
+def test_reference_remux_does_not_wait_for_a_late_forced_subtitle() -> None:
+    # 0 means "until every stream has a packet": on Runner (2026) that kept the
+    # film in memory up to the 29th minute, where a forced subtitle starts.
+    command = reference_remux_command(ReferenceRemuxPlan(Path("/d"), "1", Path("out.mkv")))
+    assert 0 < int(command[command.index("-max_interleave_delta") + 1]) <= 30_000_000
+
+
 def test_reference_remux_converts_only_bluray_pcm_for_matroska() -> None:
     plan = ReferenceRemuxPlan(
         Path("/storage/disc"),
