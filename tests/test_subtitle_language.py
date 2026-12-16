@@ -38,6 +38,19 @@ def test_a_pgs_caption_becomes_dark_text_on_white() -> None:
     assert grey[4:] == b"\xff" * 4  # transparent: white
 
 
+def test_palette_entry_zero_can_be_the_letters_fill() -> None:
+    """Runner (2026) draws its letters in entry 0; they were read as holes."""
+
+    # Two pixels of colour 0, one transparent pixel of colour 255.
+    obj = (7).to_bytes(2, "big") + bytes([0, 0xC0]) + (11).to_bytes(3, "big") + (3).to_bytes(2, "big") + (1).to_bytes(2, "big")
+    caption = segment(0x15, obj + bytes([0x00, 0x02, 0xFF, 0x00, 0x00]))
+    palette = segment(0x14, bytes([0, 0, 0, 194, 128, 128, 255, 255, 16, 128, 128, 0]))
+
+    ((_time, _width, _height, grey),) = pgs_captions(palette + caption)
+
+    assert grey == bytes([61, 61, 255])
+
+
 def test_an_object_split_over_two_segments_is_joined() -> None:
     palette = segment(0x14, bytes([0, 0, 1, 235, 128, 128, 255]))
     rle = bytes([0x00, 0x84, 0x01, 0x00, 0x00])
