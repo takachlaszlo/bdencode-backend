@@ -14,6 +14,7 @@ once the reference remux exists.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import BinaryIO, Callable, Iterable
 
 # Network and bridge filesystems whose small-read throughput makes direct libbluray access slow.
 SLOW_FILESYSTEMS = frozenset({"9p", "v9fs", "drvfs", "cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs"})
@@ -35,6 +36,9 @@ MANIFEST = "stage.json"
 STAGE_SCHEMA = 1
 STALE_SECONDS = 24 * 3600
 STOP_CHECK_SECONDS = 1.0
+# While the copy fills the page cache, the 9p bridge can fail to get the kernel
+# memory for a read (ENOMEM). That passes as soon as the cache is written out.
+READ_RETRY_SECONDS = (0.2, 0.5, 1.0, 2.0, 5.0, 5.0, 10.0, 10.0)
 
 
 class StagingUnavailable(RuntimeError):
@@ -154,14 +158,25 @@ def current_stage(cache_root: Path, source: Path, clips: Iterable[str] | None = 
     return target if _manifest_matches(target, source, files) else None
 
 
+def _read_block(reader: BinaryIO, offset: int, size: int) -> bytes:
+    for delay in (*READ_RETRY_SECONDS, None):
+        try:
+            reader.seek(offset)
+            return reader.read(size)
+        except OSError as exc:
+            if exc.errno != errno.ENOMEM or delay is None:
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def _copy_range(source: Path, destination: Path, start: int, end: int, block: int,
                 progress: Callable[[int], None]) -> None:
     with open(source, "rb", buffering=0) as reader, open(destination, "r+b", buffering=0) as writer:
-        reader.seek(start)
         writer.seek(start)
         remaining = end - start
         while remaining > 0:
-            chunk = reader.read(min(block, remaining))
+            chunk = _read_block(reader, end - remaining, min(block, remaining))
             if not chunk:
                 raise StagingUnavailable(f"{source} ended early at offset {end - remaining}")
             writer.write(chunk)

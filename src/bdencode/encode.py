@@ -50,6 +50,12 @@ class ReferenceRemuxPlan:
             raise ValueError("audio stream ordinals must be sorted and unique")
 
 
+# How far the streams may run apart before the muxer writes what it holds. With 0
+# it waits for a packet of every stream: a forced subtitle whose first caption
+# comes half-way through the film (Runner 2026, UHD) kept 26 GB in memory.
+REMUX_INTERLEAVE_MICROSECONDS = 10_000_000
+
+
 def reference_remux_command(
     plan: ReferenceRemuxPlan, *, ffmpeg: str = "ffmpeg"
 ) -> list[str]:
@@ -87,7 +93,7 @@ def reference_remux_command(
             "-avoid_negative_ts",
             "make_zero",
             "-max_interleave_delta",
-            "0",
+            str(REMUX_INTERLEAVE_MICROSECONDS),
             "-y",
             str(plan.output_path),
         ]
