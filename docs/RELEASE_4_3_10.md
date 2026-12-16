@@ -1,10 +1,10 @@
 # Accofil BDEncode 4.3.10 kiadási jegyzet
 
-Javítás: a referencia-remux nem tartja a memóriában a fél filmet, ha a lemezen ritka („forced”) felirat van. A lemez helyi másolata sem marad el egy pillanatnyi memóriahiány miatt.
+Javítás: a referencia-remux nem tartja a memóriában a film első fél óráját, ha a lemezen ritka („forced”) felirat van. A lemez helyi másolata sem marad el egy pillanatnyi memóriahiány miatt.
 
 ## Referencia-remux
 
-A remux addig nem írt lemezre, amíg minden sávból nem érkezett adat. A Runner (2026) UHD lemezén az egyik forced felirat első sora a film közepén jön, ezért addig minden a memóriában gyűlt, és elfogyaszthatta volna a gép memóriáját. Most legfeljebb 10 másodpercnyi anyag várakozik.
+A remux addig nem írt lemezre, amíg minden sávból nem érkezett adat. A Runner (2026) UHD lemezén az egyik forced felirat első sora a 29. percben jön, ezért addig minden, körülbelül 13 GB, a memóriában gyűlt. Egy még később kezdődő felirat a gép teljes memóriáját elfogyaszthatta volna. Most legfeljebb 10 másodpercnyi anyag várakozik.
 
 A sávok tartalma és időzítése nem változik. A korábban elkészült referenciák érvényesek maradnak.
 

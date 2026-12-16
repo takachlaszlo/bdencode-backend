@@ -52,7 +52,7 @@ class ReferenceRemuxPlan:
 
 # How far the streams may run apart before the muxer writes what it holds. With 0
 # it waits for a packet of every stream: a forced subtitle whose first caption
-# comes half-way through the film (Runner 2026, UHD) kept 26 GB in memory.
+# comes in the 29th minute (Runner 2026, UHD) kept about 13 GB in memory.
 REMUX_INTERLEAVE_MICROSECONDS = 10_000_000
 
 
