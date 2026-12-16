@@ -4,7 +4,7 @@ Fix: the reference remux no longer keeps the first half hour of the film in memo
 
 ## Reference remux
 
-The remux wrote nothing to disk until every stream had delivered data. On the UHD disc of Runner (2026) the first caption of a forced subtitle comes in the 29th minute, so everything before it, about 13 GB, piled up in memory. A subtitle that starts even later could have used up all the memory of the machine. At most 10 seconds of material wait now.
+The remux wrote nothing to disk until every stream had delivered data. On the UHD disc of Runner (2026) the first caption of a forced subtitle comes in the 29th minute, so everything before it, more than 17 GB, piled up in memory. That is all the memory of an average machine. At most 10 seconds of material wait now.
 
 The content and the timing of the streams do not change. References made earlier stay valid.
 

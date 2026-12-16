@@ -4,7 +4,7 @@ Javítás: a referencia-remux nem tartja a memóriában a film első fél óráj
 
 ## Referencia-remux
 
-A remux addig nem írt lemezre, amíg minden sávból nem érkezett adat. A Runner (2026) UHD lemezén az egyik forced felirat első sora a 29. percben jön, ezért addig minden, körülbelül 13 GB, a memóriában gyűlt. Egy még később kezdődő felirat a gép teljes memóriáját elfogyaszthatta volna. Most legfeljebb 10 másodpercnyi anyag várakozik.
+A remux addig nem írt lemezre, amíg minden sávból nem érkezett adat. A Runner (2026) UHD lemezén az egyik forced felirat első sora a 29. percben jön, ezért addig minden, több mint 17 GB, a memóriában gyűlt. Ez egy átlagos gép teljes memóriáját elfogyasztja. Most legfeljebb 10 másodpercnyi anyag várakozik.
 
 A sávok tartalma és időzítése nem változik. A korábban elkészült referenciák érvényesek maradnak.
 
