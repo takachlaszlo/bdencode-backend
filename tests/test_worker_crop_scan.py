@@ -348,3 +348,34 @@ def test_a_crop_that_cuts_a_short_wider_shot_stops_the_job_and_rescans_every_fra
         "right": 0,
         "bottom": 0,
     }
+
+
+def test_a_restart_after_a_cut_picture_prepares_again_by_itself(context) -> None:
+    """The old preparation counted as current, so the restart stopped on the withdrawn crop."""
+
+    database, settings, _scan, _scanner, runner, worker = context
+    job, ready = _ready_job(context)
+    letterbox = [_line(t, 1920, 804, 0, 138) for t in range(30)]
+    full_frame = [_line(30 + t / 24, 1920, 1080, 0, 0) for t in range(12)]
+    _write_crop_logs(
+        runner,
+        keyframes=_document(letterbox),
+        full=_document(letterbox + full_frame),
+    )
+    paths = JobPaths.create(settings, job.id)
+    stopped = worker.process_job(worker.process_one_stage(ready))
+    assert stopped.state is JobState.NEEDS_REVIEW
+
+    database.request_cancel(job.id)
+    if database.get_job(job.id).state is not JobState.CANCELLED:
+        worker.process_one_stage(database.get_job(job.id))
+    assert database.restart_cancelled_job(job.id).state is JobState.READY
+    claimed = JobQueue(database).claim_next_ready()
+    assert claimed is not None and claimed.state is JobState.ENCODING
+
+    result = worker.process_one_stage(claimed)
+
+    assert result.state is JobState.MUXING
+    report = json.loads((paths.analysis / "crop-policy.json").read_text("utf-8"))
+    assert report["scan"] == "full"
+    assert set(report["decision"]["requested"].values()) == {0}

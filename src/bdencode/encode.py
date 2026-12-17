@@ -70,7 +70,8 @@ def reference_remux_command(
         "-playlist",
         str(int(plan.playlist_id)),
         "-angle",
-        str(plan.angle),
+        # FFmpeg counts the angles from 0; the selection counts from 1.
+        str(plan.angle - 1),
         "-i",
         f"bluray:{plan.disc_root.as_posix()}",
         "-ignore_unknown",

@@ -190,12 +190,14 @@ _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 def _is_api_state_change(request: Request) -> bool:
-    """Return whether a request crosses the API mutation trust boundary."""
+    """Return whether a request crosses the API mutation trust boundary.
 
-    path = str(request.scope.get("path", ""))
-    return request.method.upper() in _STATE_CHANGING_METHODS and (
-        path == API_PREFIX or path.startswith(f"{API_PREFIX}/")
-    )
+    The application serves only the API, so the method alone decides.  The path
+    must not: Uvicorn puts its ``root_path`` ("/encoder") in front of it, and a
+    check for "/api/v1" let every cross-site request through (4.3.11 and older).
+    """
+
+    return request.method.upper() in _STATE_CHANGING_METHODS
 
 
 def _same_origin_violation(request: Request) -> str | None:
@@ -207,13 +209,17 @@ def _same_origin_violation(request: Request) -> str | None:
     authority is retained in the proxy-preserved Host header.
     """
 
-    fetch_sites = request.headers.getlist("sec-fetch-site")
-    if any(
-        token.strip().casefold() == "cross-site"
-        for value in fetch_sites
+    fetch_sites = {
+        token.strip().casefold()
+        for value in request.headers.getlist("sec-fetch-site")
         for token in value.split(",")
-    ):
+    }
+    if "cross-site" in fetch_sites:
         return "cross-site"
+    if fetch_sites == {"same-origin"}:
+        # The browser's own verdict, which a page cannot set.  It also holds
+        # behind a proxy that ends TLS and reports the scheme as plain http.
+        return None
 
     origins = request.headers.getlist("origin")
     if not origins:

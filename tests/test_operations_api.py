@@ -195,6 +195,36 @@ def test_mutation_guard_accepts_matching_origin_and_rejects_scheme_mismatch(
         assert client.get("/api/v1/jobs").json()["meta"]["count"] == 1
 
 
+def test_mutation_guard_holds_behind_the_public_prefix(tmp_path: Path) -> None:
+    """Uvicorn's root_path stands in front of the path the guard sees."""
+
+    settings = _settings(tmp_path)
+    database = Database(settings.resolved_database_path)
+    queued = database.create_job(JobCreate(source_path=str(settings.source_roots[0])))
+    with TestClient(
+        create_app(database, settings=settings),
+        base_url="http://encoder.example",
+        root_path="/encoder",
+    ) as client:
+        cancel = f"/encoder/api/v1/jobs/{queued.id}/cancel"
+        for headers in (
+            _CROSS_SITE_HEADERS,
+            {"Sec-Fetch-Site": "cross-site"},
+            {"Origin": "https://evil.example"},
+            {"Origin": "http://encoder.example:8080", "Sec-Fetch-Site": "same-site"},
+        ):
+            assert client.post(cancel, headers=headers).status_code == 409
+        assert database.get_job(queued.id).state.value == "QUEUED"
+
+        # A proxy that ends TLS passes plain http on; the browser still knows.
+        accepted = client.post(
+            cancel,
+            headers={"Origin": "https://encoder.example", "Sec-Fetch-Site": "same-origin"},
+        )
+        assert accepted.status_code == 202
+        assert accepted.json()["state"] == "CANCELLED"
+
+
 def test_cross_site_operations_have_no_control_storage_or_release_side_effects(
     tmp_path: Path,
 ) -> None:

@@ -102,8 +102,15 @@ export function ExternalSourcesCard({
     onChange(next && (next.tracks.length || next.subtitles.length) ? [...others, next] : others);
   }
 
+  function freeId(): string {
+    // After a removal the count can name a source that is still in the list.
+    let number = value.length + 1;
+    while (value.some((item) => item.id === `e${number}`)) number += 1;
+    return `e${number}`;
+  }
+
   function source(): ExternalSourceSelection {
-    return current ?? { id: `e${value.length + 1}`, path: info?.path ?? path, tracks: [], subtitles: [] };
+    return current ?? { id: freeId(), path: info?.path ?? path, tracks: [], subtitles: [] };
   }
 
   function toggleTrack(stream: string, language: string | null) {

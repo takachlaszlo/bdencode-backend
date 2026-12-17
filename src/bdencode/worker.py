@@ -4766,6 +4766,10 @@ class PipelineWorker:
             return False
         if not self._external_fit_is_current(paths, _selection):
             return False
+        if not (paths.stages / "crop-policy.json").is_file():
+            # The full decode found that the crop cuts picture and withdrew it
+            # (_verify_crop): only a new preparation chooses another one.
+            return False
         outputs = [paths.reference, paths.script, paths.plan_json]
         if _selection.dynamic_hdr is not DynamicHdrMode.DISCARD:
             outputs.append(paths.analysis / "dynamic-hdr.json")
@@ -5744,6 +5748,10 @@ class PipelineWorker:
                 "pcm_bluray_audio": [asdict(item) for item in pcm_bluray_audio],
                 "source_clips": _playlist_source_snapshot(scan, selection.playlist_id),
             }
+            if playlist.angle_count > 1:
+                # 4.3.11 and older read the angle after the selected one: such a
+                # reference must not be used again.
+                remux_inputs["angle_numbering"] = 2
         remux_marker = paths.stages / "reference-remux.json"
         try:
             _activate_source_log_generation(
@@ -5761,7 +5769,14 @@ class PipelineWorker:
                 self._materialise_mkv_reference(job, paths, scan)
                 _write_stage(remux_marker, remux_inputs, [paths.reference])
         elif not _valid_stage(remux_marker, remux_inputs, [paths.reference]):
-            disc_root = self._stage_source(job, paths, scan, playlist) or scan.source
+            # The scan lists the first angle's clips, so a local copy would lack
+            # the files of any other angle: those are read from the disc itself.
+            staged = (
+                self._stage_source(job, paths, scan, playlist)
+                if selection.angle == 1
+                else None
+            )
+            disc_root = staged or scan.source
             command = reference_remux_command(
                 ReferenceRemuxPlan(
                     disc_root=disc_root,

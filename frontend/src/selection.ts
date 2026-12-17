@@ -101,6 +101,7 @@ function normalizeTrackAction(value: unknown): TrackAction | null {
   const normalized = value.toLowerCase();
   return normalized === "copy"
     || normalized === "flac"
+    || normalized === "flac16"
     || normalized === "ac3"
     || normalized === "eac3"
     || normalized === "dts"

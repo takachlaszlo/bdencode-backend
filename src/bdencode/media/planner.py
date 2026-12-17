@@ -850,7 +850,8 @@ class EncodePlanner:
             "-playlist",
             str(int(playlist.playlist_id)),
             "-angle",
-            str(angle),
+            # FFmpeg counts the angles from 0; the selection counts from 1.
+            str(angle - 1),
             "-i",
             f"bluray:{scan.source}",
         )
