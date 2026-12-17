@@ -319,6 +319,11 @@ class DuplicateAcknowledgementRequest(_ApiRequest):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class AdoptUploadRequest(_ApiRequest):
+    expected_version: int = Field(ge=1)
+    url: str = Field(min_length=1, max_length=2000)
+
+
 class TrackerSecretBody(_ApiRequest):
     # No length bounds here: a failed field constraint would echo the value in
     # the 422 body.  ``validate_secret`` checks the format without it.
@@ -2299,6 +2304,25 @@ def create_app(
                 preparation_id,
                 expected_version=request.expected_version,
                 reason=request.reason,
+            )
+        )
+
+    @application.post(
+        f"{API_PREFIX}/release-preparations/{{preparation_id}}/adopt-upload",
+        response_model=ReleasePreparationView,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    def adopt_release_upload(
+        preparation_id: str, request: AdoptUploadRequest
+    ) -> ReleasePreparationView:
+        """The unclear upload is on the tracker: record it and seed; uploads nothing."""
+
+        service = configured_release_service()
+        return service.view(
+            service.publisher.adopt_upload(
+                preparation_id,
+                expected_version=request.expected_version,
+                url=request.url,
             )
         )
 

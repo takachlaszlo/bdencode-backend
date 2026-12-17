@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -386,6 +387,10 @@ def test_an_avi_is_fingerprinted_on_its_own_clock() -> None:
     assert source.held_frames_source(_info(source.KIND_FILE, "/v/Érzelmek hullámain.AVI"))
     assert not source.held_frames_source(_info(source.KIND_FILE, "/v/film.mkv"))
     assert not source.held_frames_source(_info(source.KIND_DVD_FOLDER, "/v/VIDEO_TS"))
+    # A film on an NTSC DVD decodes to 23.976 pictures a second, not to 29.97.
+    for kind in (source.KIND_DVD_FOLDER, source.KIND_DVD_IMAGE):
+        assert source.held_frames_source(replace(_info(kind, "/v/VIDEO_TS"), fps="30000/1001"))
+    assert not source.held_frames_source(replace(_info(source.KIND_FILE, "/v/film.mkv"), fps="30000/1001"))
 
     held = source.signature_command(["-i", "a.avi"], Path("s.gray"), constant_fps=Fraction(25))
     assert held[held.index("-fps_mode") + 1] == "cfr"

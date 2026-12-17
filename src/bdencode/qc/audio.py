@@ -7,13 +7,14 @@ import re
 from dataclasses import asdict, dataclass
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from ..audio import (
     EffectiveAudioPolicy,
     audio_decode_input_args,
     audio_timing_tolerance,
 )
+from .probe_rows import is_row_list, load_probe
 
 
 @dataclass(frozen=True, slots=True)
@@ -831,16 +832,17 @@ def plan_spectrum_windows(
 
 
 def parse_audio_frame_continuity(
-    document: str | bytes | Mapping[str, Any],
+    document: Path | str | bytes | Mapping[str, Any],
 ) -> AudioFrameContinuity:
     """Parse a complete decoded-audio frame walk into a normalized cursor.
 
     The ffprobe document must contain exactly one selected stream and its
     ``nb_read_frames`` count.  This makes a truncated ``frames`` array invalid
     rather than treating its last decoded frame as the real track endpoint.
+    Give a long track as its file: only then is it read frame by frame.
     """
 
-    raw = json.loads(document) if isinstance(document, (str, bytes)) else document
+    raw = load_probe(document, "frames")
     if not isinstance(raw, Mapping):
         raise ValueError("audio frame evidence must be a JSON object")
     streams_value = raw.get("streams")
@@ -855,7 +857,7 @@ def parse_audio_frame_continuity(
         raise ValueError("audio frame evidence must contain one selected stream")
     stream = streams[0]
     frames = raw.get("frames")
-    if not isinstance(frames, list) or not frames:
+    if not is_row_list(frames) or not frames:
         raise ValueError("audio frame evidence is empty or malformed")
     counted_frames = _strict_optional_int(stream.get("nb_read_frames"))
     if counted_frames is None or counted_frames != len(frames):
@@ -1122,8 +1124,8 @@ def _parse_positive_time_base(value: str) -> Decimal:
     return numerator / denominator
 
 
-def parse_audio_probe(document: str | bytes | Mapping[str, Any]) -> AudioProbe:
-    raw = json.loads(document) if isinstance(document, (str, bytes)) else document
+def parse_audio_probe(document: Path | str | bytes | Mapping[str, Any]) -> AudioProbe:
+    raw = load_probe(document, "packets")
     streams = [
         item
         for item in raw.get("streams", [])
@@ -1207,7 +1209,7 @@ def _packet_tail_duration(
     packets_value = raw.get("packets")
     if packets_value is None:
         return None, None, None
-    if not isinstance(packets_value, list) or not packets_value:
+    if not is_row_list(packets_value) or not packets_value:
         raise ValueError("audio packet-tail evidence is empty or malformed")
     packet_count = _optional_int(stream.get("nb_read_packets"))
     if packet_count is None or packet_count != len(packets_value):
@@ -1218,7 +1220,7 @@ def _packet_tail_duration(
     stream_index = _optional_int(stream.get("index"))
     first_pts: Decimal | None = None
     last_end: Decimal | None = None
-    fallback_duration = _mean_packet_spacing(packets_value)
+    fallback_duration: Decimal | None = None
     for index, packet in enumerate(packets_value):
         if not isinstance(packet, Mapping):
             raise ValueError(f"audio packet {index} is malformed")
@@ -1237,6 +1239,12 @@ def _packet_tail_duration(
             # FFmpeg 5.1 (Debian 12) prints no packet duration for TrueHD:
             # its access units are evenly spaced, so the mean spacing of the
             # timestamps stands in (it only moves the very last endpoint).
+            if fallback_duration is None:
+                fallback_duration = _mean_packet_spacing(packets_value)
+                if fallback_duration is None:
+                    raise ValueError(
+                        f"audio packet {index} has no finite endpoint evidence"
+                    )
             packet_duration = fallback_duration
         if (
             pts is None
@@ -1253,10 +1261,11 @@ def _packet_tail_duration(
     return last_end, first_pts, packet_count
 
 
-def _mean_packet_spacing(packets: Sequence[Any]) -> Decimal | None:
+def _mean_packet_spacing(packets: Iterable[Any]) -> Decimal | None:
     """The mean timestamp step of a packet list, or ``None`` without two."""
 
-    stamps = []
+    count = 0
+    lowest = highest = Decimal(0)
     for packet in packets:
         if not isinstance(packet, Mapping):
             return None
@@ -1265,10 +1274,12 @@ def _mean_packet_spacing(packets: Sequence[Any]) -> Decimal | None:
             value = _decimal_or_none(packet.get("dts_time"))
         if value is None or not value.is_finite():
             return None
-        stamps.append(value)
-    if len(stamps) < 2:
+        lowest = value if not count else min(lowest, value)
+        highest = value if not count else max(highest, value)
+        count += 1
+    if count < 2:
         return None
-    spacing = (max(stamps) - min(stamps)) / (len(stamps) - 1)
+    spacing = (highest - lowest) / (count - 1)
     return spacing if spacing > 0 else None
 
 
@@ -1332,7 +1343,7 @@ def audio_probe_command(
         "-show_entries",
         "stream=index,codec_type,codec_name,profile,bit_rate,sample_rate,channels,channel_layout,nb_samples,nb_read_packets,start_time,duration,bits_per_raw_sample:packet=stream_index,pts_time,dts_time,duration_time",
         "-of",
-        "json",
+        "json=compact=1",
         str(path),
     ]
 
@@ -1359,7 +1370,7 @@ def audio_frame_continuity_probe_command(
         "-show_entries",
         "stream=index,codec_type,codec_name,sample_rate,time_base,nb_read_frames:frame=media_type,stream_index,pts_time,best_effort_timestamp_time,nb_samples,sample_rate",
         "-of",
-        "json",
+        "json=compact=1",
         str(path),
     ]
 

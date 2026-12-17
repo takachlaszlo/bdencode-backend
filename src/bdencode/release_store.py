@@ -89,6 +89,8 @@ _TRANSITIONS: dict[ReleasePreparationState, frozenset[ReleasePreparationState]] 
             ReleasePreparationState.SEEDING_CHECK,
             # The operator judged the hits of the duplicate check.
             ReleasePreparationState.READY_TO_PUBLISH,
+            # An unclear upload of ours was found on the tracker.
+            ReleasePreparationState.PUBLISHED,
             ReleasePreparationState.FAILED,
         }
     ),

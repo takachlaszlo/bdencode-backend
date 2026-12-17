@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from bdencode.audio import audio_decode_input_args, audio_encode_args
-from bdencode.media.bluray import bluray_analyze_args
+from bdencode.media.bluray import PlaylistSegment, bluray_analyze_args, clip_jump_args
 from bdencode.media.profiles import EncoderSettings
 
 
@@ -39,6 +39,7 @@ class ReferenceRemuxPlan:
     output_path: Path
     angle: int = 1
     pcm_bluray_audio: tuple[PcmBlurayAudio, ...] = ()
+    segments: tuple[PlaylistSegment, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.playlist_id.isdigit():
@@ -67,6 +68,7 @@ def reference_remux_command(
         "-v",
         "info",
         *bluray_analyze_args(),
+        *clip_jump_args(plan.segments),
         "-playlist",
         str(int(plan.playlist_id)),
         "-angle",
