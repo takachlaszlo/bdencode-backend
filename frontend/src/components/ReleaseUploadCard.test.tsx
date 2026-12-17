@@ -15,6 +15,7 @@ vi.mock("../api/client", async (original) => {
       buildReleaseTorrent: vi.fn(),
       releasePreparationAction: vi.fn(),
       acknowledgeReleaseDuplicates: vi.fn(),
+      adoptReleaseUpload: vi.fn(),
       releaseUploadPlan: vi.fn(),
       uploadRelease: vi.fn(),
       seedRelease: vi.fn(),
@@ -153,6 +154,24 @@ describe("ReleaseUploadCard", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Seed újra" }));
     await waitFor(() => expect(api.seedRelease).toHaveBeenCalledWith("p1", 4));
+  });
+
+  it("recognises the own upload after an unclear answer, and only then", async () => {
+    vi.mocked(api.adoptReleaseUpload).mockResolvedValue({ ...base, state: "SEEDING", version: 5 });
+    const url = "https://aither.cc/torrents/7";
+    const review: ReleasePreparation = {
+      ...base,
+      state: "NEEDS_REVIEW",
+      torrent_infohash: hash,
+      dupe_receipt: { outcome: "DUPLICATE", matches: [{ name: "Film", url, size: 1, exact: true, trumpable: false }] },
+    };
+    const { unmount } = wrap(<ReleaseUploadCard preparation={review} />);
+    expect(screen.queryByRole("button", { name: "Ez az én feltöltésem" })).toBeNull();
+    unmount();
+
+    wrap(<ReleaseUploadCard preparation={{ ...review, publication_receipt: { outcome: "UNKNOWN", tracker: "aither" } }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Ez az én feltöltésem" }));
+    await waitFor(() => expect(api.adoptReleaseUpload).toHaveBeenCalledWith("p1", 4, url));
   });
 
   it("warns when it is not known whether it went up", () => {

@@ -480,6 +480,41 @@ class ReleasePublisher:
             values={"dupe_receipt_json": {**receipt, "acknowledged_reason": reason.strip()}, "error": None},
         )
 
+    def adopt_upload(
+        self, preparation_id: str, *, expected_version: int, url: str
+    ) -> ReleasePreparation:
+        """The operator recognised the unclear upload on the tracker: it did go up.
+
+        Sends nothing to the tracker.  Seeding starts as after any other upload.
+        """
+
+        record = self._record(preparation_id, expected_version)
+        if (
+            record.state is not ReleasePreparationState.NEEDS_REVIEW
+            or (record.publication_receipt or {}).get("outcome") != "UNKNOWN"
+        ):
+            raise StateConflictError("only an upload with an unclear answer can be recognised")
+        matches = (record.dupe_receipt or {}).get("matches") or []
+        if not any(item.get("exact") and item.get("url") == url for item in matches):
+            raise StateConflictError("the duplicate check found no release of this exact name there")
+        published = self._store.transition(
+            preparation_id,
+            ReleasePreparationState.PUBLISHED,
+            expected_version=expected_version,
+            values={
+                "publication_receipt_json": {
+                    "outcome": "PUBLISHED",
+                    "tracker": record.profile_id,
+                    "torrent_id": _torrent_id(url),
+                    "url": url,
+                    "note": "recognised by the operator after an unclear answer",
+                    "published_at": self.service._now().isoformat(),
+                },
+                "error": None,
+            },
+        )
+        return self.start_seed(preparation_id, expected_version=published.version)
+
     # The plan the operator approves.
 
     def _release_bbcode(self, payload: Path, *, aither_format: bool) -> str:
@@ -996,6 +1031,13 @@ class ReleasePublisher:
         for path in (self._torrent_path(record), self._torrent_path(record, site=True)):
             path.unlink(missing_ok=True)
         shutil.rmtree(self._root / TORRENTS_DIRECTORY / f"{record.id}.pictures", ignore_errors=True)
+
+
+def _torrent_id(url: str) -> int | None:
+    """The id in ``.../torrents/7`` (Aither) or ``...&id=9`` (nCore)."""
+
+    found = re.search(r"(?:/torrents/|[?&]id=)(\d+)(?:$|[/?#&])", url)
+    return int(found.group(1)) if found else None
 
 
 def _match_view(item: TrackerMatch) -> dict[str, Any]:

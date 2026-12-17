@@ -24,6 +24,7 @@ from .bluray import (
     TrackRole,
     VideoCodec,
     bluray_analyze_args,
+    clip_jump_args,
 )
 from .language import iso639_2_to_bcp47, normalize_iso639_2
 from .profiles import (
@@ -847,6 +848,7 @@ class EncodePlanner:
             return ("-i", os.fspath(scan.source))
         return (
             *bluray_analyze_args(),
+            *clip_jump_args(playlist.segments),
             "-playlist",
             str(int(playlist.playlist_id)),
             "-angle",

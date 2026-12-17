@@ -101,6 +101,7 @@ from .encode import (
 )
 from .media.bluray import (
     BluRayScanner,
+    clip_jump_args,
     ContentKind,
     DiscKind,
     DiscScan,
@@ -297,12 +298,18 @@ from .qc.subtitle import (
     subtitle_probe_command,
     validate_subtitle_classification,
 )
+from .qc.probe_rows import is_row_list, load_probe
 from .qc.integrity import (
+    TIMELINE_EXCESS_SECONDS,
     classify_final_decode_log,
     clip_join_decode_command,
     compare_packet_timelines,
     packet_timeline_probe_command,
     parse_packet_timeline,
+    parse_video_end,
+    timeline_holes,
+    video_end_command,
+    video_times_command,
     parse_video_packet_sizes,
     parse_stream_payload_hash,
     parse_video_stream_hash,
@@ -736,9 +743,9 @@ def _mkv_reference_inputs(scan: DiscScan, playlist_id: str) -> dict[str, Any]:
 def _first_packet_seconds(timeline_path: Path) -> Decimal | None:
     """The first packet time of a packet-timeline probe (None: no packets)."""
 
-    document = json.loads(timeline_path.read_text(encoding="utf-8"))
+    document = load_probe(timeline_path, "packets")
     packets = document.get("packets") if isinstance(document, dict) else None
-    if not isinstance(packets, list):
+    if not is_row_list(packets):
         raise ValueError(f"{timeline_path.name} has no packets array")
     for packet in packets:
         if not isinstance(packet, dict):
@@ -5709,6 +5716,51 @@ class PipelineWorker:
                 },
             )
 
+    def _verify_reference_timeline(
+        self, paths: JobPaths, scan: DiscScan, playlist: PlaylistCandidate
+    ) -> None:
+        """Stop when the reference has a hole that the disc does not have.
+
+        The encoder numbers the pictures and so closes the hole; the sound and
+        the subtitles keep it and play late from there on (Svengali 2013: 7.9 s,
+        4.3.12 and older).
+        """
+
+        if scan.is_mkv or playlist.duration_seconds <= 0:
+            return
+        report = paths.analysis / "reference-video-end.json"
+        self._runner(paths).run(
+            video_end_command(paths.reference),
+            cwd=paths.work,
+            stdout_path=report,
+            stderr_path=paths.logs / "reference-video-end.log",
+            timeout=600,
+        )
+        end = parse_video_end(report.read_text(encoding="utf-8"))
+        if end is None or end - float(playlist.duration_seconds) <= TIMELINE_EXCESS_SECONDS:
+            return
+        times = paths.analysis / "reference-video-times.csv"
+        self._runner(paths).run(
+            video_times_command(paths.reference),
+            cwd=paths.work,
+            stdout_path=times,
+            stderr_path=paths.logs / "reference-video-times.log",
+        )
+        holes = timeline_holes(times.read_text(encoding="utf-8"))
+        if sum(length for _start, length in holes) <= TIMELINE_EXCESS_SECONDS:
+            return
+        start, length = max(holes, key=lambda item: item[1])
+        raise ReviewRequired(
+            f"the reference has no picture for {length:.1f} s at {start:.1f} s: "
+            "sound and subtitles would play late from there",
+            details={
+                "code": "reference_timeline_hole",
+                "title_seconds": float(playlist.duration_seconds),
+                "reference_seconds": end,
+                "holes": [list(item) for item in holes[:20]],
+            },
+        )
+
     def _prepare_reference(
         self,
         job: Job,
@@ -5752,6 +5804,11 @@ class PipelineWorker:
                 # 4.3.11 and older read the angle after the selected one: such a
                 # reference must not be used again.
                 remux_inputs["angle_numbering"] = 2
+            jump_args = clip_jump_args(playlist.segments)
+            if jump_args:
+                # 4.3.12 and older left a hole in such a title's timeline: that
+                # reference must not be used again.
+                remux_inputs["clip_jump"] = jump_args[-1]
         remux_marker = paths.stages / "reference-remux.json"
         try:
             _activate_source_log_generation(
@@ -5784,6 +5841,7 @@ class PipelineWorker:
                     output_path=paths.reference,
                     angle=selection.angle,
                     pcm_bluray_audio=tuple(pcm_bluray_audio),
+                    segments=playlist.segments,
                 )
             )
             remux_log = paths.logs / "reference-remux.log"
@@ -5800,6 +5858,7 @@ class PipelineWorker:
             _write_stage(remux_marker, remux_inputs, [paths.reference])
             if disc_root != scan.source:
                 remove_stage(self.settings.cache_root, scan.source)
+        self._verify_reference_timeline(paths, scan, playlist)
 
         with self._step(paths, "reference-hash", ("Referencia ellenőrzőösszege", "Reference checksum")):
             reference_sha256 = sha256_file(paths.reference)
@@ -7435,6 +7494,7 @@ class PipelineWorker:
         mux_inputs["argv"] = command
         marker = paths.stages / "mux.json"
         if not _valid_stage(marker, mux_inputs, [paths.muxed_output]):
+            self._discard_muxes(paths)
             # mkvmerge prints its warnings on stdout.
             mux_output_log = paths.logs / "mkvmerge-output.log"
             mux_result = self._runner(paths).run(
@@ -7565,6 +7625,10 @@ class PipelineWorker:
         output = paths.muxed_output
         if not output.is_file():
             raise RuntimeError("mux output is missing")
+        # A job prepared by an older version reaches this point unchecked.
+        self._verify_reference_timeline(
+            paths, scan, scan.playlist(selection.playlist_id)
+        )
         efficiency_report = paths.analysis / "video-efficiency.json"
         source_packets = paths.analysis / "source-video-packet-sizes.csv"
         encoded_packets = paths.analysis / "encoded-video-packet-sizes.csv"
@@ -7728,12 +7792,8 @@ class PipelineWorker:
                 final_payload_sha256 = parse_video_stream_hash(
                     final_streamhash.read_text(encoding="utf-8")
                 )
-                encoded_timeline = parse_packet_timeline(
-                    encoded_timeline_path.read_text(encoding="utf-8")
-                )
-                final_timeline = parse_packet_timeline(
-                    final_timeline_path.read_text(encoding="utf-8")
-                )
+                encoded_timeline = parse_packet_timeline(encoded_timeline_path)
+                final_timeline = parse_packet_timeline(final_timeline_path)
                 timeline_verdict = compare_packet_timelines(
                     encoded_timeline, final_timeline
                 )
@@ -8099,12 +8159,8 @@ class PipelineWorker:
                         record["final_hash_path"].read_text(encoding="utf-8"),
                         expected_stream_type=record["stream_type"],
                     )
-                    sidecar_timeline = parse_packet_timeline(
-                        record["sidecar_timeline_path"].read_text(encoding="utf-8")
-                    )
-                    final_timeline = parse_packet_timeline(
-                        record["final_timeline_path"].read_text(encoding="utf-8")
-                    )
+                    sidecar_timeline = parse_packet_timeline(record["sidecar_timeline_path"])
+                    final_timeline = parse_packet_timeline(record["final_timeline_path"])
                     timeline_verdict = compare_packet_timelines(
                         sidecar_timeline,
                         final_timeline,
@@ -8119,11 +8175,7 @@ class PipelineWorker:
                             record["reference_hash_path"].read_text(encoding="utf-8"),
                             expected_stream_type=record["stream_type"],
                         )
-                        reference_timeline = parse_packet_timeline(
-                            record["reference_timeline_path"].read_text(
-                                encoding="utf-8"
-                            )
-                        )
+                        reference_timeline = parse_packet_timeline(record["reference_timeline_path"])
                         extraction_payloads_match = (
                             reference_payload_sha256 == sidecar_payload_sha256
                         )
@@ -8821,12 +8873,8 @@ class PipelineWorker:
                 ],
             )
             try:
-                source_value = parse_audio_probe(
-                    source_probe.read_text(encoding="utf-8")
-                )
-                encode_value = parse_audio_probe(
-                    encode_probe.read_text(encoding="utf-8")
-                )
+                source_value = parse_audio_probe(source_probe)
+                encode_value = parse_audio_probe(encode_probe)
             except (OSError, ValueError) as exc:
                 raise ReviewRequired(
                     f"audio duration evidence is incomplete for {stream.id}"
@@ -8838,15 +8886,9 @@ class PipelineWorker:
             final_continuity = None
             if continuity_required:
                 try:
-                    source_frame_value = parse_audio_frame_continuity(
-                        source_frames.read_text(encoding="utf-8")
-                    )
-                    sidecar_frame_value = parse_audio_frame_continuity(
-                        sidecar_frames.read_text(encoding="utf-8")
-                    )
-                    final_frame_value = parse_audio_frame_continuity(
-                        final_frames.read_text(encoding="utf-8")
-                    )
+                    source_frame_value = parse_audio_frame_continuity(source_frames)
+                    sidecar_frame_value = parse_audio_frame_continuity(sidecar_frames)
+                    final_frame_value = parse_audio_frame_continuity(final_frames)
                 except (OSError, ValueError) as exc:
                     raise ReviewRequired(
                         f"decoded audio frame evidence is incomplete for {stream.id}"
@@ -9757,9 +9799,7 @@ class PipelineWorker:
             mux_integrity_document = json.loads(
                 mux_integrity_report.read_text(encoding="utf-8")
             )
-            final_timeline = parse_packet_timeline(
-                final_video_timeline_path.read_text(encoding="utf-8")
-            )
+            final_timeline = parse_packet_timeline(final_video_timeline_path)
             if (
                 mux_integrity_document.get("status") != "passed"
                 or final_timeline.presentation_span_ms is None
@@ -11599,6 +11639,18 @@ class PipelineWorker:
             os.link(base, paths.muxed_output)
             shutil.copyfile(saved, paths.stages / "mux.json")
 
+    @staticmethod
+    def _discard_muxes(paths: JobPaths) -> None:
+        """Before a new mux: the old one, and the copy of it kept from the external merge.
+
+        The two can be one file under two names, so it is never written over;
+        a copy left behind would replace the new mux at the next step.
+        """
+
+        paths.muxed_output.unlink(missing_ok=True)
+        (paths.work / "output.base.mkv").unlink(missing_ok=True)
+        (paths.stages / "mux.base.json").unlink(missing_ok=True)
+
     def _merge_external_tracks(
         self, job: Job, paths: JobPaths, selection: ParsedSelection
     ) -> None:
@@ -12005,9 +12057,7 @@ class PipelineWorker:
             "command": [str(item) for item in command],
         }
         if not _valid_stage(marker, inputs, [paths.muxed_output]):
-            paths.muxed_output.unlink(missing_ok=True)
-            (paths.work / "output.base.mkv").unlink(missing_ok=True)
-            (paths.stages / "mux.base.json").unlink(missing_ok=True)
+            self._discard_muxes(paths)
             self._runner(paths).run(
                 command,
                 cwd=paths.work,
@@ -12762,7 +12812,7 @@ class PipelineWorker:
         }
         marker = paths.stages / "mux.json"
         if not _valid_stage(marker, inputs, [paths.muxed_output]):
-            paths.muxed_output.unlink(missing_ok=True)
+            self._discard_muxes(paths)
             # mkvmerge exits 1 for warnings; they stay in its log.
             self._runner(paths).run(
                 command,

@@ -179,6 +179,31 @@ class PlaylistSegment:
         return self.out_time_seconds - self.in_time_seconds
 
 
+# FFmpeg's own -dts_delta_threshold, with room for the streams of a clip ending
+# at slightly different times.
+_FFMPEG_JUMP_SECONDS = 12.0
+_SMALLEST_JUMP_SECONDS = 0.3
+
+
+def clip_jump_args(segments: Sequence[PlaylistSegment]) -> tuple[str, ...]:
+    """Make FFmpeg close the clock jumps between a playlist's clips.
+
+    It takes a jump under 10 s for a real pause and leaves a hole in the
+    timeline.  Svengali (2013) plays a 7.9 s clip before the film, and the next
+    clip starts at the same clock time: everything after it came 7.9 s late.
+    Titles without such a join keep FFmpeg's own value.
+    """
+
+    jumps = [
+        abs(following.in_time_seconds - previous.out_time_seconds)
+        for previous, following in zip(segments, segments[1:])
+    ]
+    small = [jump for jump in jumps if _SMALLEST_JUMP_SECONDS <= jump <= _FFMPEG_JUMP_SECONDS]
+    if not small:
+        return ()
+    return ("-dts_delta_threshold", f"{min(small) / 2:.2f}")
+
+
 @dataclass(frozen=True, slots=True)
 class PlaylistCandidate:
     playlist_id: str

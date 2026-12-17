@@ -506,6 +506,25 @@ def test_a_job_without_external_sources_never_reaches_the_merge(remux_context, m
     assert not (paths.work / "output.base.mkv").exists()
 
 
+def test_an_old_base_mux_never_replaces_the_new_one(remux_context) -> None:
+    """Reconfigured after an external merge: QC put the copy of the old mux back."""
+
+    _database, settings, _scan, _runner, worker = remux_context
+    ready = _select(remux_context)
+    paths = worker_module.JobPaths.create(settings, ready.id)
+    paths.work.mkdir(parents=True, exist_ok=True)
+    paths.stages.mkdir(parents=True, exist_ok=True)
+    base = paths.work / "output.base.mkv"
+    base.write_bytes(b"the old mux")
+    (paths.stages / "mux.base.json").write_text("{}", encoding="utf-8")
+
+    result = worker.process_job(ready)
+
+    assert result.state is JobState.COMPLETED, result.status_message
+    assert not base.exists()
+    assert not (paths.stages / "mux.base.json").exists()
+
+
 def test_a_repeated_merge_makes_the_deleted_samples_again(remux_context, monkeypatch, tmp_path: Path) -> None:
     """Going through QC again, for example after image upload was turned off,
     stopped with "source samples are gone" although the source was still there."""

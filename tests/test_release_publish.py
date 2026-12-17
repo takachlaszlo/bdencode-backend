@@ -20,6 +20,7 @@ from bdencode.release_publish import (
     NcoreUploadRequest,
     ReleasePublishError,
     ReleasePublisher,
+    _torrent_id,
     dynamic_range_of,
 )
 from bdencode.release_service import ReleaseService
@@ -424,6 +425,52 @@ def test_an_unclear_upload_found_on_the_tracker_cannot_go_up_again(aither_contex
         aither_context.publisher.acknowledge_duplicates(
             clear.id, expected_version=review.version, reason="valami hosszabb indok"
         )
+
+
+def _found_after_an_unclear_answer(context: _Context, url: str, *, exact: bool = True) -> Any:
+    clear = context.ready_to_publish()
+    context.aither.result = UploadResult(errors=("timeout",))
+    context.publisher.upload(clear.id, context.aither_request(clear))
+    current = context.service.store.get(clear.id)
+    context.aither.matches = (TrackerMatch(name="x", exact=exact, url=url),)
+    return context.publisher.dupe_check(clear.id, expected_version=current.version)
+
+
+def test_an_unclear_upload_can_be_recognised_without_sending_again(aither_context: _Context) -> None:
+    url = "https://aither.cc/torrents/7"
+    review = _found_after_an_unclear_answer(aither_context, url)
+
+    aither_context.publisher.adopt_upload(review.id, expected_version=review.version, url=url)
+
+    current = aither_context.service.store.get(review.id)
+    assert current.state is ReleasePreparationState.PUBLISHED
+    assert current.publication_receipt["outcome"] == "PUBLISHED"
+    assert current.publication_receipt["torrent_id"] == 7
+    assert current.publication_receipt["url"] == url
+    # Aither gives its torrent only with the upload's answer: the operator is told.
+    assert "download it from the tracker" in (current.error or "")
+    assert len(aither_context.aither.uploads) == 1
+
+
+def test_only_an_exact_hit_after_an_unclear_answer_is_recognised(aither_context: _Context) -> None:
+    url = "https://aither.cc/torrents/7"
+    review = _found_after_an_unclear_answer(aither_context, url, exact=False)
+    with pytest.raises(StateConflictError, match="exact name"):
+        aither_context.publisher.adopt_upload(review.id, expected_version=review.version, url=url)
+
+
+def test_a_release_never_sent_cannot_be_recognised(aither_context: _Context) -> None:
+    clear = aither_context.ready_to_publish()
+    with pytest.raises(StateConflictError, match="unclear"):
+        aither_context.publisher.adopt_upload(
+            clear.id, expected_version=clear.version, url="https://aither.cc/torrents/7"
+        )
+
+
+def test_the_torrent_id_is_read_from_both_trackers_links() -> None:
+    assert _torrent_id("https://aither.cc/torrents/7") == 7
+    assert _torrent_id("https://ncore.pro/torrents.php?action=details&id=9") == 9
+    assert _torrent_id("https://aither.cc/torrents/similar/1.2") is None
 
 
 def test_a_refused_key_leaves_the_release_ready(aither_context: _Context) -> None:

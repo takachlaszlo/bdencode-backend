@@ -267,6 +267,11 @@ export const api = {
       `/release-preparations/${encodeURIComponent(preparationId)}/acknowledge-duplicates`,
       { method: "POST", body: JSON.stringify({ expected_version: expectedVersion, reason }) },
     ),
+  adoptReleaseUpload: (preparationId: string, expectedVersion: number, url: string) =>
+    apiFetch<ReleasePreparation>(
+      `/release-preparations/${encodeURIComponent(preparationId)}/adopt-upload`,
+      { method: "POST", body: JSON.stringify({ expected_version: expectedVersion, url }) },
+    ),
   releaseUploadPlan: (preparationId: string) =>
     apiFetch<UploadPlan>(`/release-preparations/${encodeURIComponent(preparationId)}/upload-plan`),
   uploadRelease: (

@@ -305,13 +305,20 @@ def input_arguments(info_kind: str, path: Path, vobs: Sequence[Path] = ()) -> li
 
 
 def held_frames_source(info: SourceInfo) -> bool:
-    """An AVI marks a held picture with an empty frame, which FFmpeg decodes to nothing.
+    """Whether the source decodes to fewer pictures than its frame rate promises.
 
-    "Érzelmek hullámain.avi": frames 1-132 empty, so every decoded frame number
-    was 132 short of its time and the fitted audio ran 5.5 s late.
+    An AVI marks a held picture with an empty frame, which FFmpeg decodes to
+    nothing.  "Érzelmek hullámain.avi": frames 1-132 empty, so every decoded
+    frame number was 132 short of its time and the fitted audio ran 5.5 s late.
+
+    An NTSC DVD always says 29.97, but a film on it is stored as 23.976 pictures
+    a second with repeat flags.  Counted as 29.97 they matched the Blu-ray one to
+    one, and the audio was slowed down by a quarter.
     """
 
-    return info.kind == KIND_FILE and Path(info.path).suffix.casefold() == ".avi"
+    if info.kind == KIND_FILE:
+        return Path(info.path).suffix.casefold() == ".avi"
+    return Fraction(info.fps) == Fraction(30000, 1001)
 
 
 def signature_command(

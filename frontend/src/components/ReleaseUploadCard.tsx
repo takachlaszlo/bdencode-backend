@@ -204,6 +204,7 @@ export function ReleaseUploadCard({ preparation }: { preparation: ReleasePrepara
     onSuccess: (updated) => { setReason(""); settle(updated); },
   });
   const seed = useMutation({ mutationFn: () => api.seedRelease(id, version), onSuccess: settle });
+  const adopt = useMutation({ mutationFn: (url: string) => api.adoptReleaseUpload(id, version, url), onSuccess: settle });
 
   const hasTorrent = Boolean(preparation.torrent_infohash);
   const building = state === "BUILDING_TORRENT";
@@ -217,8 +218,9 @@ export function ReleaseUploadCard({ preparation }: { preparation: ReleasePrepara
   const exact = matches.some((item) => item.exact);
   const seedOutcome = receiptValue(preparation.qbittorrent_receipt, "outcome");
   const link = receiptValue(preparation.publication_receipt, "url");
-  const busy = torrent.isPending || dupe.isPending || acknowledge.isPending || seed.isPending;
-  const failure = torrent.error ?? dupe.error ?? acknowledge.error ?? seed.error;
+  const unclear = state === "NEEDS_REVIEW" && receiptValue(preparation.publication_receipt, "outcome") === "UNKNOWN";
+  const busy = torrent.isPending || dupe.isPending || acknowledge.isPending || seed.isPending || adopt.isPending;
+  const failure = torrent.error ?? dupe.error ?? acknowledge.error ?? seed.error ?? adopt.error;
 
   return (
     <Card className="release-actions-card" aria-busy={building || publishing || seeding}>
@@ -267,7 +269,7 @@ export function ReleaseUploadCard({ preparation }: { preparation: ReleasePrepara
 
       {building && <Notice tone="info">{t("A hashelés egy nagy fájlnál több perc is lehet; a lap magától frissül.", "Hashing a large file can take minutes; the page refreshes by itself.")}</Notice>}
       {seeding && <Notice tone="info" title={t("A qBittorrent ellenőrzi az adatot", "qBittorrent is checking the data")}><Sprout size={15} /> {t("A feltöltés kész. A seed az ellenőrzés után indul.", "The upload is done. The seed starts after the check.")}</Notice>}
-      {state === "UNKNOWN" && <Notice tone="warning" title={t("Nem tudni, felment-e", "It is not known whether it went up")}>{t("Nézd meg a trackeren. Utána a Dupe check újra megkeresi; ha ott van, a program nem engedi még egyszer.", "Look at the tracker. The dupe check then looks it up again; if it is there, the program does not allow it twice.")}</Notice>}
+      {state === "UNKNOWN" && <Notice tone="warning" title={t("Nem tudni, felment-e", "It is not known whether it went up")}>{t("Nézd meg a trackeren. Utána a Dupe check újra megkeresi; ha ott van, megjelölheted a sajátodként, és indul a seed.", "Look at the tracker. The dupe check then looks it up again; if it is there, you can mark it as yours and seed it.")}</Notice>}
 
       {outcome === "CLEAR" && <Notice tone="success">{t("A dupe check nem talált ilyen kiadást.", "The dupe check found no such release.")}</Notice>}
       {blocked && <Notice tone="danger" title={t("Ez nem tölthető fel", "This cannot be uploaded")}>{blocked}</Notice>}
@@ -279,9 +281,15 @@ export function ReleaseUploadCard({ preparation }: { preparation: ReleasePrepara
                 {item.url ? <a href={item.url} target="_blank" rel="noreferrer">{item.name}</a> : item.name}
                 {item.exact && <> <Badge tone="danger">{t("azonos név", "same name")}</Badge></>}
                 {item.trumpable && <> <Badge tone="warning">trumpable</Badge></>}
+                {unclear && item.exact && item.url && (
+                  <> <Button variant="secondary" icon={<Sprout size={16} />} loading={adopt.isPending} disabled={busy} onClick={() => adopt.mutate(item.url)}>
+                    {t("Ez az én feltöltésem", "This is my upload")}
+                  </Button></>
+                )}
               </li>
             ))}
           </ul>
+          {unclear && exact && <p>{t("Az előző feltöltés válasza nem volt egyértelmű. Ha ez az, jelöld meg: újra nem tölt fel semmit, csak a seed indul.", "The answer to the last upload was unclear. If this is it, mark it: nothing is uploaded again, only the seed starts.")}</p>}
           {state === "NEEDS_REVIEW" && outcome === "DUPLICATE" && !exact && (
             <div className="upload-plan__acknowledge">
               <label className="field">

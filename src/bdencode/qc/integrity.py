@@ -12,10 +12,13 @@ import hashlib
 import io
 import json
 import re
+from array import array
 from dataclasses import asdict, dataclass
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Iterator, Literal, Mapping, Sequence
+
+from .probe_rows import is_row_list, load_probe
 
 
 DEFAULT_MINIMUM_SAVINGS_RATIO = Decimal("0.001")
@@ -49,11 +52,59 @@ class PacketTimelineEntry:
     size_bytes: int
 
 
+_ABSENT_MS = -(2**31)
+
+
+class PacketTimelineEntries(Sequence[PacketTimelineEntry]):
+    """The entries of a timeline, 16 bytes each; an entry object is made on access."""
+
+    __slots__ = ("_pts", "_dts", "_durations", "_sizes")
+
+    def __init__(
+        self, pts: array[int], dts: array[int], durations: array[int], sizes: array[int]
+    ) -> None:
+        self._pts = pts
+        self._dts = dts
+        self._durations = durations
+        self._sizes = sizes
+
+    @staticmethod
+    def _entry(pts: int, dts: int, duration: int, size: int) -> PacketTimelineEntry:
+        return PacketTimelineEntry(
+            pts_ms=None if pts == _ABSENT_MS else pts,
+            dts_ms=None if dts == _ABSENT_MS else dts,
+            duration_ms=None if duration == _ABSENT_MS else duration,
+            size_bytes=size,
+        )
+
+    def __len__(self) -> int:
+        return len(self._sizes)
+
+    def __iter__(self) -> Iterator[PacketTimelineEntry]:
+        return map(self._entry, self._pts, self._dts, self._durations, self._sizes)
+
+    def __getitem__(self, index: Any) -> Any:
+        if isinstance(index, slice):
+            return tuple(self[item] for item in range(*index.indices(len(self))))
+        return self._entry(
+            self._pts[index], self._dts[index], self._durations[index], self._sizes[index]
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Sequence):
+            return NotImplemented
+        return len(self) == len(other) and all(
+            left == right for left, right in zip(self, other, strict=True)
+        )
+
+    __hash__ = None  # type: ignore[assignment]
+
+
 @dataclass(frozen=True, slots=True)
 class PacketTimelineFingerprint:
     """Canonical packet-timeline evidence with uniform start offset removed."""
 
-    entries: tuple[PacketTimelineEntry, ...]
+    entries: Sequence[PacketTimelineEntry]
     canonical_sha256: str
     presentation_span_ms: int | None
 
@@ -673,6 +724,56 @@ def packet_timeline_probe_command(
     ]
 
 
+# A reference longer than its playlist by less than this is not looked into; a
+# smaller pause between two pictures is not a hole.
+TIMELINE_EXCESS_SECONDS = 0.3
+TIMELINE_HOLE_SECONDS = 0.25
+
+
+def video_end_command(path: Path, *, ffprobe: str = "ffprobe") -> list[str]:
+    """Where FFmpeg's Matroska muxer says the picture ends (its DURATION tag)."""
+
+    return [
+        ffprobe, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream_tags=DURATION", "-of", "json", str(path),
+    ]
+
+
+def parse_video_end(text: str) -> float | None:
+    """The DURATION tag (``01:32:53.350000000``) in seconds; None without one."""
+
+    try:
+        streams = json.loads(text or "{}").get("streams") or []
+        hours, minutes, seconds = str(streams[0]["tags"]["DURATION"]).split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return None
+
+
+def video_times_command(path: Path, *, ffprobe: str = "ffprobe") -> list[str]:
+    return [
+        ffprobe, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path),
+    ]
+
+
+def timeline_holes(text: str) -> list[tuple[float, float]]:
+    """(start, length) of every place where no picture is shown."""
+
+    times = []
+    for line in text.splitlines():
+        try:
+            times.append(float(line.split(",", 1)[0]))
+        except ValueError:
+            continue
+    times.sort()
+    return [
+        (round(left, 3), round(right - left, 3))
+        for left, right in zip(times, times[1:])
+        if right - left > TIMELINE_HOLE_SECONDS
+    ]
+
+
 def _optional_packet_time(value: Any, *, field: str) -> Decimal | None:
     if value in (None, "", "N/A"):
         return None
@@ -685,31 +786,54 @@ def _optional_packet_time(value: Any, *, field: str) -> Decimal | None:
     return parsed
 
 
-def _milliseconds(value: Decimal) -> int:
-    return int((value * Decimal(1000)).to_integral_value(rounding=ROUND_HALF_UP))
+_ABSENT_NS = -(2**63)
+
+
+def _nanoseconds(value: Decimal | None) -> int:
+    if value is None:
+        return _ABSENT_NS
+    return int((value * 1_000_000_000).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _milliseconds_from(values: array[int], origin: int) -> array[int]:
+    """Rounded half away from zero, as Decimal's ROUND_HALF_UP does."""
+
+    result = array("i")
+    for value in values:
+        if value == _ABSENT_NS:
+            result.append(_ABSENT_MS)
+            continue
+        delta = value - origin
+        rounded = (abs(delta) + 500_000) // 1_000_000
+        result.append(rounded if delta >= 0 else -rounded)
+    return result
+
+
+def _json_int(value: int | None) -> str:
+    return "null" if value is None else str(value)
 
 
 def parse_packet_timeline(
-    document: Mapping[str, Any] | str | bytes,
+    document: Path | Mapping[str, Any] | str | bytes,
 ) -> PacketTimelineFingerprint:
-    """Parse and normalize a complete ffprobe packet timeline."""
+    """Parse and normalize a complete ffprobe packet timeline.
 
-    if isinstance(document, bytes):
-        document = document.decode("utf-8")
-    if isinstance(document, str):
-        try:
-            raw = json.loads(document)
-        except json.JSONDecodeError as exc:
-            raise ValueError("packet timeline probe is not valid JSON") from exc
-    else:
-        raw = document
-    if not isinstance(raw, Mapping) or not isinstance(raw.get("packets"), list):
+    Give a long track as its file: only then is it read packet by packet.
+    """
+
+    try:
+        raw = load_probe(document, "packets")
+    except json.JSONDecodeError as exc:
+        raise ValueError("packet timeline probe is not valid JSON") from exc
+    if not isinstance(raw, Mapping) or not is_row_list(raw.get("packets")):
         raise ValueError("packet timeline probe has no packets array")
     packets = raw["packets"]
     if not packets:
         raise ValueError("packet timeline probe contains no packets")
 
-    parsed: list[tuple[Decimal | None, Decimal | None, Decimal | None, int]] = []
+    # Nanoseconds first: the shared origin is known only after the last packet.
+    pts_ns, dts_ns, duration_ns = array("q"), array("q"), array("q")
+    sizes = array("i")
     for index, packet in enumerate(packets, start=1):
         if not isinstance(packet, Mapping):
             raise ValueError(f"packet timeline entry {index} is invalid")
@@ -735,60 +859,52 @@ def parse_packet_timeline(
             raise ValueError(
                 f"packet timeline entry {index} size must be positive"
             )
-        parsed.append((pts, dts, duration, parsed_size))
+        try:
+            pts_ns.append(_nanoseconds(pts))
+            dts_ns.append(_nanoseconds(dts))
+            duration_ns.append(_nanoseconds(duration))
+            sizes.append(parsed_size)
+        except OverflowError as exc:
+            raise ValueError(f"packet timeline entry {index} is out of range") from exc
 
-    pts_values = tuple(item[0] for item in parsed if item[0] is not None)
-    dts_values = tuple(item[1] for item in parsed if item[1] is not None)
     # One shared origin removes only the legitimate mux-wide --sync offset.
     # Normalizing PTS and DTS independently would hide a changed composition /
     # decoder delay relationship even though packet order still looked intact.
-    timeline_origin = (
-        min(pts_values)
-        if pts_values
-        else min(dts_values)
-        if dts_values
-        else None
-    )
-    entries = tuple(
-        PacketTimelineEntry(
-            pts_ms=(
-                _milliseconds(pts - timeline_origin)
-                if pts is not None and timeline_origin is not None
-                else None
-            ),
-            dts_ms=(
-                _milliseconds(dts - timeline_origin)
-                if dts is not None and timeline_origin is not None
-                else None
-            ),
-            duration_ms=(
-                _milliseconds(duration) if duration is not None else None
-            ),
-            size_bytes=size,
+    origin = min((value for value in pts_ns if value != _ABSENT_NS), default=None)
+    if origin is None:
+        origin = min(value for value in dts_ns if value != _ABSENT_NS)
+    try:
+        entries = PacketTimelineEntries(
+            _milliseconds_from(pts_ns, origin),
+            _milliseconds_from(dts_ns, origin),
+            _milliseconds_from(duration_ns, 0),
+            sizes,
         )
-        for pts, dts, duration, size in parsed
-    )
-    canonical = json.dumps(
-        [asdict(entry) for entry in entries],
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    presentation_ends = (
-        tuple(
-            entry.pts_ms + entry.duration_ms
-            for entry in entries
-            if entry.pts_ms is not None and entry.duration_ms is not None
+    except OverflowError as exc:
+        raise ValueError("packet timeline is out of range") from exc
+    digest = hashlib.sha256()
+    digest.update(b"[")
+    span: int | None = None
+    complete = True
+    for index, entry in enumerate(entries):
+        # The bytes of json.dumps(entries, sort_keys=True, separators=(",", ":")).
+        digest.update(
+            (
+                f'{"," if index else ""}{{"dts_ms":{_json_int(entry.dts_ms)},'
+                f'"duration_ms":{_json_int(entry.duration_ms)},'
+                f'"pts_ms":{_json_int(entry.pts_ms)},"size_bytes":{entry.size_bytes}}}'
+            ).encode("ascii")
         )
-        if all(
-            entry.pts_ms is not None and entry.duration_ms is not None
-            for entry in entries
-        )
-        else ()
-    )
+        if entry.pts_ms is None or entry.duration_ms is None:
+            complete = False
+        else:
+            end = entry.pts_ms + entry.duration_ms
+            span = end if span is None else max(span, end)
+    digest.update(b"]")
     return PacketTimelineFingerprint(
         entries=entries,
-        canonical_sha256=hashlib.sha256(canonical).hexdigest(),
-        presentation_span_ms=(max(presentation_ends) if presentation_ends else None),
+        canonical_sha256=digest.hexdigest(),
+        presentation_span_ms=span if complete else None,
     )
 
 
@@ -821,6 +937,7 @@ def compare_packet_timelines(
     ):
         raise ValueError("packet timestamp tolerance must be non-negative")
     mismatches: list[int] = []
+    mismatch_count = 0
     for index, (left, right) in enumerate(
         zip(source.entries, final.entries, strict=False)
     ):
@@ -840,22 +957,21 @@ def compare_packet_timelines(
             ):
                 timing_matches = False
         if left.size_bytes != right.size_bytes or not timing_matches:
-            mismatches.append(index)
+            mismatch_count += 1
+            if len(mismatches) < 10:
+                mismatches.append(index)
     packet_count_matches = source.packet_count == final.packet_count
     if not packet_count_matches:
-        mismatches.extend(
-            range(
-                min(source.packet_count, final.packet_count),
-                max(source.packet_count, final.packet_count),
-            )
-        )
+        shorter, longer = sorted((source.packet_count, final.packet_count))
+        mismatch_count += longer - shorter
+        mismatches.extend(range(shorter, min(longer, shorter + 10)))
     return PacketTimelineVerdict(
         packet_count_matches=packet_count_matches,
-        mismatch_count=len(mismatches),
+        mismatch_count=mismatch_count,
         first_mismatch_indexes=tuple(mismatches[:10]),
         tolerance_ms=tolerance_ms,
         timestamp_tolerance_ms=timestamp_tolerance_ms,
-        passed=packet_count_matches and not mismatches,
+        passed=packet_count_matches and not mismatch_count,
     )
 
 
