@@ -433,6 +433,21 @@ describe("SelectionWizard", () => {
     expect(screen.getByText(/Ez a forrássáv veszteséges/)).toBeInTheDocument();
   });
 
+  it("takes a track name of several words as it is typed", async () => {
+    const user = userEvent.setup();
+    renderApp(<SelectionWizard job={makeJob({ state: "AWAITING_SELECTION", settings: {} })} scan={makeScan()} onComplete={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Tovább" }));
+    const name = screen.getByPlaceholderText("pl. Cantonese Original Mix");
+    await user.clear(name);
+    await user.type(name, "Cantonese Original Mix ");
+    expect(name).toHaveValue("Cantonese Original Mix ");
+    await user.click(screen.getByRole("button", { name: "Tovább" }));
+    await user.click(screen.getByRole("button", { name: "Tovább" }));
+    await user.click(screen.getByRole("button", { name: "Terv ellenőrzése" }));
+    await waitFor(() => expect(api.validateSelection).toHaveBeenCalled());
+    expect(vi.mocked(api.validateSelection).mock.calls.at(-1)?.[1].tracks[0].name).toBe("Cantonese Original Mix");
+  });
+
   it("reopens a saved remux selection as a remux", async () => {
     remuxCapabilities(true);
     const job = makeJob({
@@ -978,9 +993,16 @@ describe("SelectionWizard", () => {
               settings: { crf: 17 },
               auto_crf: { enabled: true, target_vmaf: 93 },
             },
-            tracks: [],
+            tracks: [{ stream_id: "audio:4352", action: "flac16" }],
             output_name: "Mintafilm.1080p.BluRay.x264",
             upload_images: false,
+            external_sources: [{
+              id: "e1",
+              path: "/dvd.iso",
+              tracks: [{ stream: "#0x80", language: "hun", position: 0, default: true, pitch: "restore" }],
+              subtitles: [],
+              approved_map_sha256: "a".repeat(64),
+            }],
           },
           suggestions: [],
           evaluation: null,
@@ -993,5 +1015,12 @@ describe("SelectionWizard", () => {
     await user.click(screen.getByRole("button", { name: "Tovább" }));
     await user.click(screen.getByRole("button", { name: "Tovább" }));
     expect(await screen.findByLabelText("Cél VMAF")).toHaveValue(93);
+    await user.click(screen.getByRole("button", { name: "Tovább" }));
+    await user.click(screen.getByRole("button", { name: "Terv ellenőrzése" }));
+    await waitFor(() => expect(api.validateSelection).toHaveBeenCalled());
+    const payload = vi.mocked(api.validateSelection).mock.calls.at(-1)?.[1];
+    expect(payload?.tracks[0]).toMatchObject({ stream_id: "audio:4352", action: "flac16" });
+    // The new job's fit has to be listened to again.
+    expect(payload?.external_sources).toMatchObject([{ id: "e1", path: "/dvd.iso", approved_map_sha256: null }]);
   });
 });

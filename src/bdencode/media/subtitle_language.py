@@ -30,6 +30,11 @@ OCR_CAPTIONS_PER_STREAM = 30
 MIN_WORDS = 12
 # The winner needs this share of the two best scores to count.
 MIN_LEAD = 0.62
+# The winner also needs this many known words, and this share of all words.
+# Plain Finnish, Turkish or Hungarian captions have about 15 %, English ones far
+# more; 266 Russian words with one "ok" among them were "English" at 99 %.
+MIN_KNOWN_WORDS = 3
+MIN_SHARE = 0.05
 
 # The most frequent short words of each language (ISO 639-2/T codes), chosen
 # so that the lists overlap as little as possible.
@@ -140,6 +145,8 @@ def identify_text_language(text: str) -> dict[str, Any]:
     (best, best_score), (_second, second_score) = ranked[0], ranked[1]
     if best_score <= 0:
         return {"status": "unknown", "reason": "no_known_words", "words": len(tokens)}
+    if best_score < MIN_SHARE or round(best_score * len(tokens)) < MIN_KNOWN_WORDS:
+        return {"status": "unknown", "reason": "few_known_words", "words": len(tokens), "candidates": [best]}
     lead = best_score / (best_score + second_score) if best_score + second_score else 1.0
     if lead < MIN_LEAD:
         return {"status": "unknown", "reason": "ambiguous", "words": len(tokens), "candidates": [best, _second]}

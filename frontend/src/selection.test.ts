@@ -24,6 +24,11 @@ describe("normalizeStoredSelection", () => {
     });
   });
 
+  it("keeps a 16-bit FLAC track", () => {
+    const stored = normalizeStoredSelection({ tracks: [{ stream_id: "audio:4352", action: "flac16" }] });
+    expect(stored?.tracks).toEqual([{ stream_id: "audio:4352", action: "flac16", order: 0 }]);
+  });
+
   it("preserves supported legacy overrides and top-level crop/filter fields", () => {
     expect(normalizeStoredSelection({
       playlist_id: "1.mpls",

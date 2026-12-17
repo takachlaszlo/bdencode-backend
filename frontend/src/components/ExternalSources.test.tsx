@@ -145,6 +145,23 @@ describe("ExternalSourcesCard", () => {
     expect(value).toEqual([]);
   });
 
+  it("gives a new source an id that no remaining source has", async () => {
+    mocked.probeExternalSource.mockResolvedValue({
+      kind: "file", path: "/new.mkv", fps: "25", duration_seconds: 6468, width: 720, height: 576,
+      tracks: [{ stream: "a:0", codec: "ac3", channels: 2, sample_rate: 48000, bit_rate: null, language: "hu", title: null }],
+      support: { available: true, missing: [], dvd_missing: [] },
+    });
+    // e1 was removed: e2 is the only one left.
+    const left: ExternalSourceSelection = { ...item.selection, id: "e2", path: "/second.mkv" };
+    const onChange = vi.fn();
+    wrap(<ExternalSourcesCard value={[left]} onChange={onChange} available />);
+    fireEvent.change(screen.getByLabelText(/A forrás helye/), { target: { value: "/new.mkv" } });
+    fireEvent.click(screen.getByRole("button", { name: "Beolvasás" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /AC3 2 csatorna/ }));
+    const next = onChange.mock.calls[0][0] as ExternalSourceSelection[];
+    expect(next.map((source) => [source.id, source.path])).toEqual([["e2", "/second.mkv"], ["e3", "/new.mkv"]]);
+  });
+
   it("lets the parts the source lacks be filled from one of the film's own tracks", async () => {
     mocked.probeExternalSource.mockResolvedValue({
       kind: "file",

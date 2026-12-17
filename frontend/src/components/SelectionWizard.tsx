@@ -358,7 +358,9 @@ function tracksForPayload(tracks: TrackSelection[], playlist: Playlist | undefin
   const subtitleIds = new Set(
     playlist?.streams.filter((stream) => stream.kind === "subtitle").map((stream) => stream.id) ?? [],
   );
-  return tracks.map((track) => {
+  return tracks.map((raw) => {
+    // The name is kept as typed while it is edited; a space at its end is cut here.
+    const track = typeof raw.name === "string" ? { ...raw, name: raw.name.trim() || null } : raw;
     if (subtitleIds.has(track.stream_id)) return track;
     const { forced: _forced, subtitle_kind: _subtitleKind, ...audioTrack } = track;
     return audioTrack;
@@ -402,8 +404,13 @@ export function SelectionWizard({
         : "encode",
   );
   const [externalSources, setExternalSources] = useState<ExternalSourceSelection[]>(() => {
-    const stored = (job.selection as { external_sources?: unknown } | null | undefined)?.external_sources;
-    return Array.isArray(stored) ? (stored as ExternalSourceSelection[]) : [];
+    const sourcesOf = (selection: unknown): ExternalSourceSelection[] => {
+      const stored = (selection as { external_sources?: unknown } | null | undefined)?.external_sources;
+      return Array.isArray(stored) ? (stored as ExternalSourceSelection[]) : [];
+    };
+    if (job.selection) return sourcesOf(job.selection);
+    // A job loaded again makes its own fit, which must be listened to and approved anew.
+    return sourcesOf(reloadOrigin(job)?.selection).map((item) => ({ ...item, approved_map_sha256: null }));
   });
   const remuxMode = mode === "remux";
   const fitMode = mode === "fit";
@@ -1734,7 +1741,7 @@ function TrackTable({
                 <label className="track-language">
                   <input
                     value={selection.name || ""}
-                    onChange={(event) => onUpdate(stream.id, { name: event.target.value.trim() || null })}
+                    onChange={(event) => onUpdate(stream.id, { name: event.target.value || null })}
                     placeholder={stream.kind === "audio" ? t("pl. Cantonese Original Mix", "e.g. Cantonese Original Mix") : t("pl. English Forced / SDH", "e.g. English Forced / SDH")}
                     maxLength={120}
                     aria-label={t(`${stream.title || stream.id} sávneve`, `${stream.title || stream.id} track name`)}

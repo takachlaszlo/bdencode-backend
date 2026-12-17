@@ -1,7 +1,7 @@
 {
   "name": "bdencode-frontend",
   "private": true,
-  "version": "4.3.11",
+  "version": "4.3.12",
   "type": "module",
   "engines": {
     "node": ">=22.22.0"

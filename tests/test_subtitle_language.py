@@ -85,6 +85,20 @@ def test_too_little_text_stays_unknown() -> None:
     assert result["status"] == "unknown" and result["reason"] == "too_little_text"
 
 
+def test_a_stray_english_word_does_not_name_a_text_of_another_alphabet() -> None:
+    russian = "он пришел домой и сказал что все будет хорошо потому что мы вместе " * 20
+    for text in (russian + "ok", russian + "ok the no", "где ты был вчера вечером я ждала тебя дома всю ночь ok ok"):
+        result = identify_text_language(text)
+        assert result["status"] == "unknown" and result["reason"] == "few_known_words"
+
+
+def test_a_language_with_few_frequent_words_is_still_told() -> None:
+    finnish = "Missä sinä olit eilen illalla? Odotin sinua kotona koko yön. Meidän täytyy lähteä ennen kuin poliisi tulee. Ota laukku mukaan."
+    turkish = "Dün gece neredeydin? Seni bütün gece evde bekledim. Polis gelmeden önce gitmemiz gerekiyor. Çantayı al, bu çok önemli."
+    assert identify_text_language(finnish)["iso639_2t"] == "fin"
+    assert identify_text_language(turkish)["iso639_2t"] == "tur"
+
+
 def test_srt_text_keeps_only_the_captions() -> None:
     document = "1\n00:00:01,000 --> 00:00:02,000\n<i>Hello</i> there\n\n2\n00:00:03,000 --> 00:00:04,500\n{\\an8}General Kenobi\n"
     assert srt_text(document) == "Hello there\nGeneral Kenobi"
