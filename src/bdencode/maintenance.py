@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -26,6 +27,8 @@ from uuid import uuid4
 if TYPE_CHECKING:
     from .config import Settings
     from .db import Database
+
+LOG = logging.getLogger(__name__)
 
 
 WORKSPACE_CATEGORIES = (
@@ -142,6 +145,11 @@ def _is_link_or_junction(path: Path) -> bool:
         or bool(callable(is_junction) and is_junction())
         or bool(reparse_flag and attributes & reparse_flag)
     )
+
+
+def _is_junction(path: Path) -> bool:
+    is_junction = getattr(path, "is_junction", None)
+    return bool(callable(is_junction) and is_junction())
 
 
 def _require_real_directory(path: Path, *, description: str) -> Path:
@@ -308,6 +316,11 @@ def _tree_usage(path: Path) -> tuple[int, int]:
         with os.scandir(current) as entries:
             for entry in entries:
                 candidate = Path(entry.path)
+                if entry.is_symlink() and not _is_junction(candidate):
+                    # Jobs keep symlinks of their own (a Wine prefix, linked DVD
+                    # VOBs).  Neither followed nor counted: removing the tree
+                    # unlinks the link and never touches its target.
+                    continue
                 if entry.is_symlink() or _is_link_or_junction(candidate):
                     raise MaintenanceSafetyError(
                         f"storage tree contains an unsafe link: {candidate.name}"
@@ -561,6 +574,8 @@ class MaintenanceJournal:
         self.pid = os.getpid()
         self.host = socket.gethostname()
         self.process_token = self._process_start_token(self.pid) or self.owner
+        # Operations the last ``recover()`` could not reconcile, as messages.
+        self.recovery_errors: tuple[str, ...] = ()
 
     @staticmethod
     def _now_text() -> str:
@@ -1284,16 +1299,25 @@ class MaintenanceJournal:
                 "ORDER BY created_at, id"
             ).fetchall()
         recovered: list[MaintenanceOperation] = []
+        errors: list[str] = []
         for row in rows:
             operation_id = str(row["id"])
             try:
                 operation = self._claim(operation_id)
             except MaintenanceLeaseBusyError:
                 continue
-            if operation.phase is MaintenancePhase.COMMITTED:
-                recovered.append(self.finalize(operation_id))
-            else:
-                recovered.append(self.rollback(operation_id))
+            # One unsafe journal entry must not stop API/worker start-up (a
+            # crash loop with no UI): it stays pending for the operator.
+            try:
+                if operation.phase is MaintenancePhase.COMMITTED:
+                    recovered.append(self.finalize(operation_id))
+                else:
+                    recovered.append(self.rollback(operation_id))
+            except (MaintenanceSafetyError, OSError) as exc:
+                message = f"maintenance operation {operation_id} left pending: {exc}"
+                LOG.error("%s", message)
+                errors.append(message)
+        self.recovery_errors = tuple(errors)
         return tuple(recovered)
 
 

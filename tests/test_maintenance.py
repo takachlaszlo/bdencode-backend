@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -205,8 +206,17 @@ def test_linked_job_or_nested_link_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(MaintenanceSafetyError, match="link or junction"):
         inspect_job_storage(linked_job, jobs_root=jobs)
 
+    # A link inside the job (a Wine prefix, linked DVD VOBs) is neither
+    # followed nor counted, and does not make the whole job unreadable.
+    (external / "outside.bin").write_bytes(b"o" * 1000)
+    before = inspect_job_storage(job, jobs_root=jobs)
     nested = job / "work" / "external"
     nested.symlink_to(external, target_is_directory=True)
+    after = inspect_job_storage(job, jobs_root=jobs)
+    assert after.to_dict() == before.to_dict()
+    # The category root itself may still not be a link.
+    shutil.rmtree(job / "logs")
+    (job / "logs").symlink_to(external, target_is_directory=True)
     with pytest.raises(MaintenanceSafetyError, match="unsafe link"):
         inspect_job_storage(job, jobs_root=jobs)
 
@@ -1084,4 +1094,38 @@ def test_subprocess_crash_after_completed_cleanup_commit_finalizes(
     assert "job.workspace-cleaned" in {
         event.kind for event in database.list_events(job_id=job.id)
     }
+    database.close()
+
+
+def test_recover_skips_an_unsafe_operation_and_still_recovers_the_rest(
+    tmp_path: Path,
+) -> None:
+    settings, database, journal = _journal_context(tmp_path)
+    lost = settings.release_kits_root / "prep-lost"
+    kept = settings.release_kits_root / "prep-kept"
+    for target in (lost, kept):
+        target.mkdir()
+        (target / "private.torrent").write_bytes(b"kit")
+    broken = journal.begin(
+        "release-preparation-delete",
+        "prep-lost",
+        [MaintenanceTargetSpec(lost, settings.release_kits_root)],
+    )
+    journal.stage(broken.id)
+    healthy = journal.begin(
+        "release-preparation-delete",
+        "prep-kept",
+        [MaintenanceTargetSpec(kept, settings.release_kits_root)],
+    )
+    journal.stage(healthy.id)
+    # The quarantined copy of the first operation vanished: it cannot be restored.
+    shutil.rmtree(broken.targets[0]["quarantine_path"])
+
+    recovered = journal.recover()
+
+    assert [item.id for item in recovered] == [healthy.id]
+    assert (kept / "private.torrent").read_bytes() == b"kit"
+    assert journal.operation(broken.id).phase is MaintenancePhase.DETACHED
+    assert len(journal.recovery_errors) == 1
+    assert broken.id in journal.recovery_errors[0]
     database.close()

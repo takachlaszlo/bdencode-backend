@@ -589,3 +589,14 @@ def test_final_stream_and_hdr10_policy_is_exact() -> None:
         )
         == ()
     )
+
+
+def test_a_rounded_sync_offset_never_puts_the_first_packet_below_zero() -> None:
+    # The sidecar's first packet is 0.6 ms after where it belongs: -1 ms would
+    # put it at -0.4 ms, where mkvmerge drops it.
+    plan = plan_common_zero_timeline(
+        Decimal("1.0"), [Decimal("1.0")], sidecar_start_times=[Decimal("0.0006")]
+    )
+    assert plan.track_sync_offsets_ms == (Decimal(0),)
+    assert plan.expected_start_seconds[1] == Decimal("0.0006")
+    assert all(start >= 0 for start in plan.expected_start_seconds)

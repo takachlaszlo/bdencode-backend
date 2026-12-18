@@ -44,6 +44,7 @@ BDEncode turns a disc folder (the disc's `BDMV` folder) into a finished MKV file
 - checks every frame and proves the quality with metrics (SSIM, PSNR, VMAF);
 - makes comparison screenshots of source and encode, and uploads them to an image host if you ask it to;
 - orders the tracks by the Aither or nCore rules, suggests a release name and builds a release kit;
+- makes the torrent, runs the dupe check, uploads and seeds in qBittorrent for Aither and nCore; you start every step (see [docs/RELEASE_4_0.en.md](docs/RELEASE_4_0.en.md));
 - makes an untouched remux of a disc, following Aither's REMUX guide;
 - fits audio and SRT subtitles from another source (for example a PAL DVD) to an encode, a remux or a finished file, even with another speed and another cut, measured from the picture (see [docs/EXTERNAL_SOURCES.en.md](docs/EXTERNAL_SOURCES.en.md));
 - runs one encode at a time, while you already prepare the next discs.
@@ -51,7 +52,8 @@ BDEncode turns a disc folder (the disc's `BDMV` folder) into a finished MKV file
 **What it does not do:**
 
 - **it does not break disc copy protection**: it needs an already unpacked disc folder containing `BDMV`, or a disc remux MKV (for example from MakeMKV) made without re-encoding;
-- it makes torrents, uploads and seeds in qBittorrent for Aither and nCore only, and only when you start each step (see [docs/RELEASE_4_0.en.md](docs/RELEASE_4_0.en.md));
+- no torrent or upload for other trackers: there you get the release kit and, with a configured endpoint, the dupe check;
+- nothing is uploaded on its own: there is no automatic upload after encoding;
 - no 3D;
 - no GPU encoding (video is always encoded on the CPU; an NVIDIA GPU, if present, only speeds up the crop search).
 
@@ -538,7 +540,7 @@ The folder holds the MKV and next to it the MediaInfo, the BBCode and the compar
 
 ### 10.5. Release kit (optional)
 
-On the finished job's page, the **Prepare release** panel assembles what you need for uploading: NFO, BBCode description, MediaInfo, verified images, checksums. You make the torrent from the finished MKV according to your tracker's rules and upload it yourself.
+On the finished job's page, the **Prepare release** panel assembles what you need for uploading: NFO, BBCode description, MediaInfo, verified images, checksums. With the `aither` and `ncore` profiles an **Upload** card follows the kit: from there you make the torrent, run the dupe check, upload the release and hand it to qBittorrent for seeding, one step at a time (see [docs/RELEASE_4_0.en.md](docs/RELEASE_4_0.en.md)). With any other profile you make the torrent from the finished MKV according to your tracker's rules and upload it yourself.
 
 ### 10.6. Audio and subtitles from another source
 

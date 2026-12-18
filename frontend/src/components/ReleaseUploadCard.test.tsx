@@ -51,6 +51,24 @@ const plan: UploadPlan = {
 beforeEach(() => vi.clearAllMocks());
 
 describe("ReleaseUploadCard", () => {
+  it("links only http(s) addresses a tracker sends back", () => {
+    const published: ReleasePreparation = {
+      ...base,
+      state: "PUBLISHED",
+      publication_receipt: { outcome: "PUBLISHED", url: "javascript:alert(1)" },
+      dupe_receipt: { outcome: "DUPLICATE", matches: [
+        { name: "Bad", url: "javascript:alert(2)", size: 1, exact: false, trumpable: false },
+        { name: "Good", url: "https://aither.cc/torrents/3", size: 1, exact: false, trumpable: false },
+      ] },
+    };
+
+    wrap(<ReleaseUploadCard preparation={published} />);
+
+    expect(screen.queryByRole("link", { name: "javascript:alert(1)" })).not.toBeInTheDocument();
+    expect(screen.getByText("javascript:alert(1)")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Bad" })).not.toBeInTheDocument();
+  });
+
   it("starts with the torrent and keeps the later steps closed", async () => {
     vi.mocked(api.buildReleaseTorrent).mockResolvedValue({ ...base, state: "BUILDING_TORRENT", version: 5 });
 

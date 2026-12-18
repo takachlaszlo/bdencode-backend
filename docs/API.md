@@ -92,7 +92,7 @@ A cleanup jelenleg csak `COMPLETED` jobon és kizárólag `temporary` scope-pal 
 DELETE /jobs/{id}/purge?expected_version=17&preserve_release=true
 ```
 
-Csak `COMPLETED`, `FAILED` vagy `CANCELLED` job törölhető. A `preserve_release` értéke kizárólag `true` lehet: a művelet eltávolítja a job rekordját, privát munkaterületét és külső kimenetel nélküli privát release kitjeit, de a completed release-t mindig megőrzi. `UNKNOWN` állapot, illetve 3.0 előtti `PUBLISHED`, nem `REJECTED` qBittorrent-receipt vagy publication receipt esetén a job purge megtagadja az auditrekord elvesztését; előbb a külön, erősen megerősített completed-release törlést kell választani. A backend az összes preparation `{id: version}` snapshotját a job törlésének tranzakciójában újraellenőrzi. Siker: `204 No Content`.
+Csak `COMPLETED`, `FAILED` vagy `CANCELLED` job törölhető. A `preserve_release` értéke kizárólag `true` lehet: a művelet eltávolítja a job rekordját, privát munkaterületét és külső kimenetel nélküli privát release kitjeit, de a completed release-t mindig megőrzi. `UNKNOWN` vagy `PUBLISHED` állapot, illetve nem `REJECTED` qBittorrent-receipt vagy publication receipt esetén a job purge megtagadja az auditrekord elvesztését; előbb a külön, erősen megerősített completed-release törlést kell választani. A backend az összes preparation `{id: version}` snapshotját a job törlésének tranzakciójában újraellenőrzi. Siker: `204 No Content`.
 
 A publikus completed release szándékos törlése külön végpont:
 
@@ -113,7 +113,7 @@ DELETE /jobs/{id}/release
 
 A `confirmation` az MKV fájlnév kiterjesztés nélküli stemje, az `expected_sha256` az aktuális MKV hash. A `preparation_versions` kötelező, pontos snapshot: kulcskészletének és minden verziójának egyeznie kell a jobhoz tartozó összes preparation aktuális állapotával; preparation nélküli jobnál az értéke `{}`. A backend ezt ugyanabban az adatbázis-tranzakcióban ellenőrzi újra, amelyben a preparation rekordokat törli és a completed-release-deleted audit eseményt rögzíti. Egy közben létrehozott vagy módosult preparation `409` konfliktust okoz még a fájlrendszer végleges leválasztása előtt.
 
-`force_if_seeded: true` szükséges, ha bármely preparation `UNKNOWN` kimenetelű, vagy egy 3.0 előtti preparation alapján a release qBittorrentbe kerülhetett (`ADDED_AND_RECHECKING` vagy `UNKNOWN` qBittorrent-receipt). Aktív `PREPARING`, `SEEDING_CHECK`, `SEEDING` vagy `PUBLISHING` művelet mellett a törlés tiltott. Az `UNKNOWN` és `PUBLISHED` auditrekord nem törölhető egyszerű preparation- vagy jobtörléssel; csak ez a teljes, megerősített completed-release törlés távolíthatja el. Siker: `204 No Content`.
+`force_if_seeded: true` szükséges, ha bármely preparation `UNKNOWN` vagy `PUBLISHED` állapotú, vagy nem `REJECTED` qBittorrent-receipttel, illetve publication receipttel rendelkezik (a release feltöltve lehet, vagy qBittorrentben seedelhet). Aktív `PREPARING`, `BUILDING_TORRENT`, `SEEDING_CHECK`, `SEEDING` vagy `PUBLISHING` művelet mellett a törlés tiltott. Az `UNKNOWN` és `PUBLISHED` auditrekord nem törölhető egyszerű preparation- vagy jobtörléssel; csak ez a teljes, megerősített completed-release törlés távolíthatja el. Siker: `204 No Content`.
 
 ## Selection
 
@@ -206,7 +206,7 @@ Minden audio- és feliratsávhoz explicit művelet szükséges. Audiónál: `cop
 Az opcionális `tracker_profile` (3.0-tól) értéke `aither` vagy `ncore`; elhagyva (`none`) az általános mód érvényes.
 
 - **Mindkét profil esetén:**
-  - A kiadásnév az Aither- vagy a magyar szabvány szerinti nyelvtant követheti. Minden hirdetett jelölésnek igaznak kell lennie a tervre, ellenkező esetben `422` jön az eltérések `problems` listájával.
+  - A kiadásnév az Aither- vagy a magyar szabvány szerinti nyelvtant követheti. Ha egy hirdetett jelölés nem igaz a tervre, a validate `advisory_warnings` listájában „Névjavaslat (nem kötelező)” tétel jön (4.2.1-től); a név változatlan marad, és a mentést nem blokkolja. A fájlnévként biztonságos alak ettől függetlenül kötelező.
   - A validate válasz `tracker_findings` listája (`code`, `message`, `severity`) magyarul sorolja a szabálytól való eltéréseket. Ezek nem blokkolnak.
   - A végső kódolás IDR-t kényszerít a fejezetkezdeteken.
   - A comparison 12 B-párt választ, és tiszta `-screenshot.png` képeket is készít.
@@ -299,7 +299,7 @@ GET  /system/backups
 POST /system/backups         # 201; ellenőrzött "manual" mentés
 ```
 
-A visszaállítás szándékosan nincs az API-n: `bdencode db-restore`, leállított szolgáltatásokkal (lásd a README 14.5. pontját). Memóriában lévő adatbázis mentése `422`.
+A visszaállítás szándékosan nincs az API-n: `bdencode db-restore`, leállított szolgáltatásokkal (lásd a [REFERENCE.md 14.5. pontját](REFERENCE.md#145-adatbázis-migráció-mentés-és-visszaállítás)). Memóriában lévő adatbázis mentése `422`.
 
 ### Képfeltöltés: kulcsok és sorrend (3.11)
 
@@ -316,7 +316,7 @@ A `GET /runtime-capabilities` `warnings` listája csak valódi figyelmeztetést 
 
 ## Release-előkészítés
 
-A release API csak konfigurált workspace gyökerekkel használható, és csak olyan `COMPLETED` jobot fogad el, amelynek egyetlen, tulajdonosi rekorddal, artifact SHA-256-tal és tényleges fájlhashsel egyező MKV-ja van. 3.0-tól a BDEncode nem készít torrentet, nem ad hozzá semmit qBittorrenthez és nem tölt fel a trackerre: a release-előkészítés a csomagot (NFO, BBCode-leírás, MediaInfo, képek, checksumok) és a dupe checket jelenti. A credential nélküli, fix dupe-check endpointhoz tartozó token systemd credentialből töltődik. A beállítást a [README release-konfigurációs fejezete](../README.md#53-trackerprofil-beállítása) ismerteti.
+A release API csak konfigurált workspace gyökerekkel használható, és csak olyan `COMPLETED` jobot fogad el, amelynek egyetlen, tulajdonosi rekorddal, artifact SHA-256-tal és tényleges fájlhashsel egyező MKV-ja van. A release-előkészítés minden profilnál a csomagot (NFO, BBCode-leírás, MediaInfo, képek, checksumok) jelenti. 4.0-tól a beépített `aither` és `ncore` profil ezen felül torrentet készít, dupe checket futtat a tracker saját keresőjével, feltölt, és qBittorrentben seedel; minden lépés külön kérés, automatikusan semmi nem indul. A profilfájl más profiljai csak csomagot és – fix, credential nélküli endpoint esetén – dupe checket kapnak; ennek tokenje systemd credentialből töltődik. A beállítást a [REFERENCE.md trackerprofil-fejezete](REFERENCE.md#53-trackerprofil-beállítása) ismerteti.
 
 ### Profilok
 
@@ -324,9 +324,9 @@ A release API csak konfigurált workspace gyökerekkel használható, és csak o
 GET /release-profiles
 ```
 
-A válasz alakja `{"items": [...], "count": n}`. Egy elem mezői: `profile_id`, `display_name`, `screenshot_minimum`, `screenshot_maximum`, `supports_dupe_check` és `profile_digest`; endpointot, announce URL-t vagy credentialnevet nem adnak vissza.
+A válasz alakja `{"items": [...], "count": n}`. Egy elem mezői: `profile_id`, `display_name`, `screenshot_minimum`, `screenshot_maximum`, `supports_dupe_check`, `supports_upload` és `profile_digest`; endpointot, announce URL-t vagy credentialnevet nem adnak vissza.
 
-A lista elején mindig a két beépített profil áll (3.0.1-től): `aither` (3–9 kép) és `ncore` (pontosan 3 kép), dupe check nélkül. Utánuk jönnek a profilfájl saját profiljai. A fájl azonos azonosítójú bejegyzése a beépített profil helyére lép. A `tracker.credential_name` csak dupe-check endpoint mellett kötelező.
+A lista elején mindig a két beépített profil áll (3.0.1-től): `aither` (3–9 kép) és `ncore` (pontosan 3 kép). 4.0-tól mindkettőnél `supports_dupe_check` és `supports_upload` is `true`: a dupe check és a feltöltés a Rendszer lapon megadott belépési adatokkal megy, nem profilendpointon. Utánuk jönnek a profilfájl saját profiljai. A fájl azonos azonosítójú bejegyzése a beépített profil helyére lép. A `tracker.credential_name` csak dupe-check endpoint mellett kötelező.
 
 ### Előkészítés létrehozása és lekérése
 
@@ -364,7 +364,7 @@ GET /jobs/{job_id}/release-preparations
 GET /release-preparations/{preparation_id}
 ```
 
-A jobhoz tartozó lista közvetlen JSON tömb. Egy `ReleasePreparationView` fő mezői: `id`, `job_id`, `state`, `profile_id`, `profile_digest`, `metadata`, logikai `payload_path`, `payload_size`, `payload_sha256`, `kit_ready`, `manifest_sha256`, `torrent_infohash`, `torrent_sha256`, `dupe_receipt`, `qbittorrent_receipt`, `publication_receipt`, `error`, `version`, `created_at`, `updated_at`. A `torrent_*`, a `qbittorrent_receipt` és a `publication_receipt` csak 3.0 előtti rekordban lehet nem `null`. Belső fájlrendszerútvonalat nem ad vissza.
+A jobhoz tartozó lista közvetlen JSON tömb. Egy `ReleasePreparationView` fő mezői: `id`, `job_id`, `state`, `profile_id`, `profile_digest`, `metadata`, logikai `payload_path`, `payload_size`, `payload_sha256`, `kit_ready`, `manifest_sha256`, `torrent_infohash`, `torrent_sha256`, `dupe_receipt`, `qbittorrent_receipt`, `publication_receipt`, `error`, `version`, `created_at`, `updated_at`. A `torrent_*`, a `qbittorrent_receipt` és a `publication_receipt` a beépített `aither`/`ncore` profil torrent-, feltöltés- és seedlépései után (vagy 3.0 előtti rekordban) nem `null`. Belső fájlrendszerútvonalat nem ad vissza.
 
 ### Validate és build
 
@@ -397,9 +397,11 @@ POST /release-preparations/{id}/dupe-check
 {"expected_version": 4}
 ```
 
-A dupe check csak `READY` csomagból indul. Közvetlenül a hálózati kérés előtt újraellenőrzi a preparationhöz kötött trackerprofil teljes digestjét, valamint a completed payload tulajdonosi rekordját, közvetlen útvonalát, méretét és SHA-256 hashét. A kérés idején az állapot `SEEDING_CHECK`. A tracker válasza receiptként rögzül: `CLEAR` esetén az állapot `READY_TO_PUBLISH` (a felületen „Dupe check: tiszta”), találatnál `NEEDS_REVIEW`, bizonytalan kimenetnél `UNKNOWN`.
+Profilendpointos dupe check csak `READY` csomagból indul. Közvetlenül a hálózati kérés előtt újraellenőrzi a preparationhöz kötött trackerprofil teljes digestjét, valamint a completed payload tulajdonosi rekordját, közvetlen útvonalát, méretét és SHA-256 hashét. A kérés idején az állapot `SEEDING_CHECK`. A tracker válasza receiptként rögzül: `CLEAR` esetén az állapot `READY_TO_PUBLISH` (a felületen „Dupe check: tiszta”), találatnál `NEEDS_REVIEW`, bizonytalan kimenetnél `UNKNOWN`.
 
-A 2.x `POST /release-preparations/{id}/export` és `/upload` végpont 3.0-ban megszűnt. 4.0-tól a beépített `aither` és `ncore` profil új végpontokat kap: `POST .../torrent`, `POST .../dupe-check`, `POST .../acknowledge-duplicates`, `GET .../upload-plan`, `POST .../upload/aither`, `POST .../upload/ncore`, `POST .../seed`, `GET .../site-torrent`; a Rendszer lapé: `GET /system/trackers`, `PUT /system/tracker-settings`, `PUT` és `DELETE /system/tracker-credentials/{kind}`, `POST /system/trackers/{kind}/check`. A részletek: [RELEASE_4_0.md](RELEASE_4_0.md).
+A beépített `aither` és `ncore` profilnál ugyanez a végpont a tracker saját keresőjét kérdezi le (Aither: TMDB-azonosító, felbontás és tiltott csoportok; nCore: IMDb-azonosító, név és az oldal tiltólistás jelzése). Csak kész torrent után indul, `READY`, `NEEDS_REVIEW` vagy `UNKNOWN` állapotból. A lekérdezés az állapotváltás előtt fut, így elérhetetlen tracker esetén az állapot nem változik. Tiszta eredménynél `READY_TO_PUBLISH`, találatnál vagy tiltásnál `NEEDS_REVIEW` lesz az állapot.
+
+A 2.x `POST /release-preparations/{id}/export` és `/upload` végpont 3.0-ban megszűnt. 4.0-tól a beépített `aither` és `ncore` profil új végpontokat kap: `POST .../torrent`, `POST .../dupe-check`, `POST .../acknowledge-duplicates`, `POST .../adopt-upload`, `GET .../upload-plan`, `POST .../upload/aither`, `POST .../upload/ncore`, `POST .../seed`, `GET .../site-torrent`; a Rendszer lapé: `GET /system/trackers`, `PUT /system/tracker-settings`, `PUT` és `DELETE /system/tracker-credentials/{kind}`, `POST /system/trackers/{kind}/check`. A részletek: [RELEASE_4_0.md](RELEASE_4_0.md).
 
 ### Előkészítés törlése
 
@@ -407,22 +409,26 @@ A 2.x `POST /release-preparations/{id}/export` és `/upload` végpont 3.0-ban me
 DELETE /release-preparations/{id}?expected_version=6
 ```
 
-A művelet a privát csomagot csak a manifest teljes újraellenőrzése után törli. `PREPARING`, `SEEDING_CHECK`, `SEEDING` vagy `PUBLISHING` állapotban nem engedélyezett. `UNKNOWN` állapot, illetve 3.0 előtti `PUBLISHED`, nem `REJECTED` qBittorrent-receipt vagy bármely publication receipt esetén az auditrekord szintén nem törölhető ezen a végponton. Ez nem törli sem a jobot, sem a completed release-t.
+A művelet a privát csomagot csak a manifest teljes újraellenőrzése után törli. `PREPARING`, `BUILDING_TORRENT`, `SEEDING_CHECK`, `SEEDING` vagy `PUBLISHING` állapotban nem engedélyezett. `UNKNOWN` vagy `PUBLISHED` állapot, illetve nem `REJECTED` qBittorrent-receipt vagy publication receipt esetén az auditrekord szintén nem törölhető ezen a végponton. Ez nem törli sem a jobot, sem a completed release-t.
 
 ### Release állapotgép
 
 ```text
-NOT_PREPARED / FAILED → PREPARING → READY
-                                      └→ SEEDING_CHECK → READY_TO_PUBLISH
-                                                 ├─────→ NEEDS_REVIEW
-                                                 └─────→ UNKNOWN
+NOT_PREPARED / FAILED → PREPARING → READY ⇄ BUILDING_TORRENT
+                                 └→ NEEDS_REVIEW
+READY / NEEDS_REVIEW / UNKNOWN → SEEDING_CHECK → READY_TO_PUBLISH
+                                              ├→ NEEDS_REVIEW
+                                              └→ UNKNOWN
+NEEDS_REVIEW → READY_TO_PUBLISH          (acknowledge-duplicates)
+READY_TO_PUBLISH → PUBLISHING → PUBLISHED → SEEDING → PUBLISHED
+                       ├→ READY_TO_PUBLISH   (biztos elutasítás)
+                       └→ UNKNOWN            (bizonytalan válasz)
+NEEDS_REVIEW → PUBLISHED                 (adopt-upload)
 ```
 
-A `SEEDING_CHECK` a dupe check futása, a `READY_TO_PUBLISH` a tiszta dupe check eredménye; a nevük a 2.x adatbázissal való kompatibilitás miatt maradt. A `SEEDING`, `PUBLISHING` és `PUBLISHED` állapot csak 3.0 előtti rekordban fordulhat elő.
+A `BUILDING_TORRENT` a torrent készítése (siker és hiba után is `READY`, hibánál `error` mezővel). A `SEEDING_CHECK` a dupe check futása, a `READY_TO_PUBLISH` a tiszta vagy indoklással továbbengedett dupe check eredménye; a nevük a 2.x adatbázissal való kompatibilitás miatt maradt. A `PUBLISHING` a feltöltés, a `SEEDING` a tracker torrentjének qBittorrentbe adása; utána az állapot `PUBLISHED`, a seed eredménye a `qbittorrent_receipt`-ben. Profilendpointos dupe check csak `READY`-ből indul; a `BUILDING_TORRENT`, `PUBLISHING`, `SEEDING` és a nem `READY`-ből induló dupe check csak a beépített `aither` és `ncore` profilnál fordul elő.
 
-Az aktív operation lease-ek: `PREPARING` és `SEEDING_CHECK` (régi rekordnál még `SEEDING` és `PUBLISHING`). API-szolgáltatás indulásakor a félbemaradt `PREPARING` állapot `FAILED` lesz, és a hozzá tartozó árva build-staging könyvtár karanténon keresztül eltávolítható. A félbemaradt `SEEDING_CHECK` (és a régi `SEEDING`, `PUBLISHING`) állapot `UNKNOWN` lesz, mert a távoli hatás nem bizonyítható; recovery a dupe checket nem ismétli meg.
-
-Minden módosító művelet az aktuális `version` értéket várja. `409` után a kliensnek újra kell olvasnia a rekordot; ugyanazt a távoli műveletet nem szabad vakon megismételnie.
+Az aktív operation lease-ek: `PREPARING`, `BUILDING_TORRENT`, `SEEDING_CHECK`, `PUBLISHING` és `SEEDING`. API-szolgáltatás indulásakor a félbemaradt `PREPARING` állapot `FAILED` lesz, és a hozzá tartozó árva build-staging könyvtár karanténon keresztül eltávolítható. A félbemaradt `BUILDING_TORRENT` `READY` lesz. A félbemaradt `SEEDING_CHECK`, `PUBLISHING` és `SEEDING` állapot `UNKNOWN` lesz, mert a távoli hatás nem bizonyítható; kivétel a `SEEDING` `PUBLISHED` publication receipttel, amely `PUBLISHED`-be tér vissza. Recovery semmilyen hálózati kérést nem ismétel meg.
 
 ## Adatbázisséma és kompatibilitás
 

@@ -88,9 +88,9 @@ def test_uninstaller_validates_database_and_credential_paths() -> None:
 def test_uninstaller_preserves_or_purges_only_fixed_credentials() -> None:
     content = script()
     assert "--purge-credentials" in content
-    assert "Remove all eight fixed BDEncode credentials" in content
-    assert "qBittorrent login, Aither, OpenAI" in content
-    assert "and Claude (Anthropic)" in content
+    assert "Remove all nine fixed BDEncode credentials" in content
+    assert "qBittorrent login, Aither, the nCore" in content
+    assert "session cookies, OpenAI and Claude (Anthropic)" in content
     assert "Remove the three fixed image-host credentials" not in content
     assert "--purge-credential)" in content
     assert "Legacy option: remove only the ImgBB credential" in content
@@ -101,6 +101,7 @@ def test_uninstaller_preserves_or_purges_only_fixed_credentials() -> None:
         "qbittorrent-username",
         "qbittorrent-password",
         "tracker-aither-api-token",
+        "tracker-ncore-cookies",
         "openai-api-key",
         "anthropic-api-key",
     ):

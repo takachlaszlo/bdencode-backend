@@ -40,10 +40,15 @@ _SENSITIVE_LINE = re.compile(
 _PATH_LINE = re.compile(
     r"(?i)^\s*(?:complete name|folder name|file path|source path|work path)\s*(?::|=)"
 )
-_PRIVATE_PATH = re.compile(
-    r"(?i)(?:[A-Z]:\\[^\s\]\[\"']+|\\\\[^\s\]\[\"']+|"
-    r"/(?:home|srv|tmp|var/lib|mnt)/[^\s\]\[\"']+)"
+_PRIVATE_PATH_TEXT = (
+    r"(?:\b[A-Z]:[\\/][^\s\]\[\"']+|\\\\[^\s\]\[\"']+|"
+    # Not inside a URL or a longer path: https://example.org/data/ stays.
+    r"(?<![\w.~:/-])/(?:home|srv|tmp|var/lib|mnt|media|data|opt|root)/[^\s\]\[\"']+)"
 )
+_PRIVATE_PATH = re.compile(rf"(?i){_PRIVATE_PATH_TEXT}")
+# ``Label : /home/x/My Movies/a.mkv``: a value that is a private path may hold
+# spaces, so all of it goes, not only its first word.
+_PRIVATE_PATH_VALUE = re.compile(rf"(?i)^([^:=]{{1,80}}?\s*[:=]\s*)(?={_PRIVATE_PATH_TEXT})")
 _UUID = re.compile(
     r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
     r"[89ab][0-9a-f]{3}-[0-9a-f]{12}\b"
@@ -209,6 +214,8 @@ def sanitize_release_text(
         if _PATH_LINE.match(line):
             label = re.split(r"[:=]", line, maxsplit=1)[0].strip()
             line = f"{label} : {payload_filename}"
+        elif (value := _PRIVATE_PATH_VALUE.match(line)) is not None:
+            line = value.group(1) + "<redacted-path>"
         else:
             line = _PRIVATE_PATH.sub("<redacted-path>", line)
             line = _UUID.sub("<redacted-id>", line)

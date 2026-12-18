@@ -440,6 +440,17 @@ export function releaseTitleBase(name: string): string {
   return titleTokens.join(".") || "Encode";
 }
 
+/** Whether a value from outside (a tracker's answer) is an http(s) URL, safe to put in a link. */
+export function isHttpUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !value) return false;
+  try {
+    const protocol = new URL(value).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function copyText(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
   const textarea = document.createElement("textarea");

@@ -142,3 +142,56 @@ def test_a_failed_probe_leaves_the_scan_as_it_was(tmp_path: Path) -> None:
     )
 
     assert all(not stream.object_audio for stream in result.playlists[0].streams)
+
+
+def test_the_longest_clip_is_probed_not_the_logo_before_it(tmp_path: Path) -> None:
+    commands: list[list[str]] = []
+
+    def run(argv: list[str], *, stdout_path: Path, **_kwargs: Any) -> None:
+        commands.append(argv)
+        stdout_path.write_text(json.dumps(REPORT), encoding="utf-8")
+
+    playlist = PlaylistCandidate(
+        playlist_id="00800",
+        duration_seconds=7010.0,
+        segments=(
+            PlaylistSegment("00001", 0.0, 10.0),
+            PlaylistSegment("00002", 0.0, 7000.0, relative_start_seconds=10.0),
+        ),
+        streams=(_audio("audio:4352:truehd", 4352, "truehd"),),
+        recommended=True,
+    )
+
+    result = detect_object_audio(
+        _scan(playlist),
+        Path("/discs/Movie"),
+        run=run,
+        read_text=lambda path: path.read_text(encoding="utf-8"),
+        work=tmp_path / "work",
+        logs=tmp_path,
+    )
+
+    assert commands[0][-1].endswith("00002.m2ts")
+    assert result.playlists[0].streams[0].object_audio is True
+
+
+def test_an_upper_case_clip_name_is_found(tmp_path: Path) -> None:
+    disc = tmp_path / "Movie"
+    (disc / "BDMV" / "STREAM").mkdir(parents=True)
+    (disc / "BDMV" / "STREAM" / "00002.M2TS").write_bytes(b"")
+    commands: list[list[str]] = []
+
+    def run(argv: list[str], *, stdout_path: Path, **_kwargs: Any) -> None:
+        commands.append(argv)
+        stdout_path.write_text(json.dumps(REPORT), encoding="utf-8")
+
+    detect_object_audio(
+        _scan(_main()),
+        disc,
+        run=run,
+        read_text=lambda path: path.read_text(encoding="utf-8"),
+        work=tmp_path / "work",
+        logs=tmp_path,
+    )
+
+    assert commands[0][-1] == str(disc / "BDMV" / "STREAM" / "00002.M2TS")

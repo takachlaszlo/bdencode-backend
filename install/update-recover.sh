@@ -23,7 +23,12 @@ install_transaction=/usr/local/libexec/bdencode-install-transaction
 runtime_transaction=/usr/local/libexec/bdencode-update-runtime
 apt_transaction=/usr/local/libexec/bdencode-apt-transaction
 
-install -d -m 0750 "$data_root/state"
+# A state directory or lock created here at boot must still belong to the
+# account: its services open the lock in their ExecCondition, and a root-owned
+# one would make them skip every start.
+if [[ ! -e "$data_root/state" && ! -L "$data_root/state" ]]; then
+    install -d -m 0750 -o "$task_user" -g "$(id -gn "$task_user")" "$data_root/state"
+fi
 # This runs as root in a directory the sandboxed worker can write: never follow a
 # planted symlink, and never truncate (">>" only opens, it writes nothing).
 if [[ -L "$deployment_lock" ]]; then
@@ -34,6 +39,10 @@ exec 9>>"$deployment_lock"
 if [[ -L "$deployment_lock" ]]; then
     echo "Refusing a symlink deployment lock: $deployment_lock" >&2
     exit 1
+fi
+# Through the open descriptor: the file just opened, whatever the name now is.
+if [[ "$(stat -L -c %u /proc/self/fd/9)" == 0 ]]; then
+    chown "$task_user:" /proc/self/fd/9
 fi
 
 if [[ "$mode" == "--gate" ]]; then

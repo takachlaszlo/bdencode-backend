@@ -1,4 +1,7 @@
 [Unit]
+# Started by a path unit on every save: a burst of saves must not trip the
+# start limit, which would also fail the path unit until the next boot.
+StartLimitIntervalSec=0
 Description=Apply the BDEncode worker CPU policy (day and night share)
 After=bdencode-worker.service
 

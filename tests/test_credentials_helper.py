@@ -190,6 +190,98 @@ def test_a_foreign_owner_or_open_directory_is_refused(tmp_path: Path) -> None:
     assert not list(run_dir.iterdir())
 
 
+class SwappingSystem(FakeSystem):
+    """Encrypts, then swaps names in the operator's directory mid-store."""
+
+    def __init__(self, credentials: Path, swap) -> None:
+        super().__init__()
+        self.credentials = credentials
+        self.swap = swap
+
+    def __call__(self, argv, input=None):  # noqa: A002
+        super().__call__(argv, input)
+        if argv[:2] == ["systemd-creds", "encrypt"]:
+            self.swap(self.credentials)
+
+
+@posix_only
+def test_a_link_planted_during_the_store_is_never_followed(tmp_path: Path) -> None:
+    """The operator owns the directory and may swap a name for a symlink."""
+
+    run_dir, credentials, dropin, status = _setup(tmp_path)
+    outside = tmp_path / "root-owned.conf"
+    outside.write_text("[Service]\n", encoding="utf-8")
+    os.chmod(outside, 0o640)
+
+    def plant(directory: Path) -> None:
+        link = directory / ".anthropic-api-key.cred.new"
+        link.unlink(missing_ok=True)
+        link.symlink_to(outside)
+
+    _request(
+        run_dir,
+        {"schema_version": 1, "request_id": REQUEST_ID, "credential": "anthropic-api-key", "action": "set", "value": KEY},
+    )
+    helper.process(
+        request_directory=run_dir,
+        credential_directory=credentials,
+        user="ignored",
+        dropin=dropin,
+        status_path=status,
+        run=SwappingSystem(credentials, plant),
+        ids=(os.getuid(), os.getgid()),
+    )
+    # The planted link was replaced, not written through or chmodded.
+    assert outside.read_text(encoding="utf-8") == "[Service]\n"
+    assert outside.stat().st_mode & 0o777 == 0o640
+    stored = credentials / "anthropic-api-key.cred"
+    assert not stored.is_symlink()
+    assert stored.read_text(encoding="utf-8") == "encrypted:--name=anthropic-api-key"
+
+
+@posix_only
+def test_a_directory_swapped_for_a_link_is_not_written_through(tmp_path: Path) -> None:
+    run_dir, credentials, dropin, status = _setup(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+
+    def swap(directory: Path) -> None:
+        directory.rename(tmp_path / "moved")
+        directory.symlink_to(elsewhere)
+
+    _request(
+        run_dir,
+        {"schema_version": 1, "request_id": REQUEST_ID, "credential": "anthropic-api-key", "action": "set", "value": KEY},
+    )
+    helper.process(
+        request_directory=run_dir,
+        credential_directory=credentials,
+        user="ignored",
+        dropin=dropin,
+        status_path=status,
+        run=SwappingSystem(credentials, swap),
+        ids=(os.getuid(), os.getgid()),
+    )
+    assert list(elsewhere.iterdir()) == []
+    assert (tmp_path / "moved" / "anthropic-api-key.cred").is_file()
+
+    # A link in place of the directory is refused from the start.
+    _request(
+        run_dir,
+        {"schema_version": 1, "request_id": REQUEST_ID, "credential": "anthropic-api-key", "action": "delete"},
+    )
+    results = helper.process(
+        request_directory=run_dir,
+        credential_directory=credentials,
+        user="ignored",
+        dropin=dropin,
+        status_path=status,
+        run=FakeSystem(),
+        ids=(os.getuid(), os.getgid()),
+    )
+    assert results[0]["state"] == "rejected"
+
+
 def test_units_installer_and_uninstaller_wire_the_helper() -> None:
     service = (ROOT / "deploy/systemd/bdencode-credentials.service.in").read_text(encoding="utf-8")
     path_unit = (ROOT / "deploy/systemd/bdencode-credentials.path.in").read_text(encoding="utf-8")

@@ -79,7 +79,9 @@ def parse_cookie_export(text: str) -> str:
             if len(parts) < 7 or parts[0].startswith("#"):
                 continue
             domain, name, value = parts[0], parts[5], parts[6].strip()
-            if domain.lstrip(".").casefold().endswith("ncore.pro"):
+            # Not endswith("ncore.pro"): that would take evilncore.pro too.
+            host = domain.lstrip(".").casefold()
+            if host == "ncore.pro" or host.endswith(".ncore.pro"):
                 pairs[name] = value
     else:
         for item in " ".join(lines).split(";"):
@@ -409,17 +411,27 @@ class NcoreClient:
             raise TrackerError("nCore's search has more hits than can be checked")
         return results
 
-    def search(self, *, imdb_id: str | None, release_name: str) -> tuple[TrackerMatch, ...]:
-        """Every film upload of this title or with this exact name.
+    def search(
+        self, *, imdb_id: str | None, release_name: str, also_named: Sequence[str] = ()
+    ) -> tuple[TrackerMatch, ...]:
+        """Every film upload of this title or with one of these exact names.
 
         The rules allow several uploads of a film, so a hit is for the operator
-        to judge; an identical name is marked.
+        to judge; an identical name is marked.  nCore lists an own film under its
+        spaced name (``Tomb Raider 2160p UHD BluRay REMUX DV HDR``), not the
+        dotted release name: that one comes in ``also_named``.
         """
 
         categories = (CATEGORY_HUNGARIAN, CATEGORY_FOREIGN)
         found: dict[str, TrackerMatch] = {}
-        wanted = _normal_name(release_name)
-        hits = self._search_raw(release_name, "name", categories)
+        names: dict[str, str] = {}
+        for name in (release_name, *also_named):
+            if _normal_name(name):
+                names.setdefault(_normal_name(name), name)
+        wanted = set(names)
+        hits: list[dict[str, Any]] = []
+        for name in names.values():
+            hits += self._search_raw(name, "name", categories)
         if imdb_id:
             hits += self._search_raw(imdb_id, "imdb", categories)
         for item in hits:
@@ -430,7 +442,7 @@ class NcoreClient:
                 name=name,
                 url=details_url(int(identifier)) if identifier.isdigit() else "",
                 size=size,
-                exact=_normal_name(name) == wanted,
+                exact=_normal_name(name) in wanted,
             )
         return tuple(found.values())
 

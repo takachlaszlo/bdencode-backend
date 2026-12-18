@@ -36,6 +36,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -159,36 +160,69 @@ def validate(document: Mapping[str, Any]) -> tuple[str, str, str, str | None]:
     return request_id, name, action, value
 
 
-def _checked_directory(directory: Path, uid: int) -> None:
-    info = os.lstat(directory)
+def _open_directory(directory: Path, uid: int) -> int:
+    """A descriptor of the operator's credential directory, never through a link.
+
+    The directory belongs to the operator, who may swap names inside it at any
+    time: every later step works on this descriptor, so a renamed directory or
+    a planted symlink cannot redirect what root writes, chowns or deletes.
+    """
+
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(directory, flags)
+    except OSError as exc:
+        raise RequestError("the credential directory must be the API user's own 0700 directory") from exc
+    info = os.fstat(descriptor)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+        os.close(descriptor)
         raise RequestError("the credential directory must be the API user's own 0700 directory")
+    return descriptor
 
 
 def store(directory: Path, name: str, value: str, uid: int, gid: int, run: Runner) -> None:
-    _checked_directory(directory, uid)
-    temporary = directory / f".{name}.cred.new"
-    temporary.unlink(missing_ok=True)
+    parent = _open_directory(directory, uid)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    temporary = f".{name}.cred.new"
     try:
-        run(
-            ["systemd-creds", "encrypt", f"--name={name}", "-", str(temporary)],
-            input=value,
+        # systemd-creds writes into root's own private directory; only the
+        # finished bytes enter the operator's directory, through the descriptor.
+        with tempfile.TemporaryDirectory(prefix="bdencode-credential-") as private:
+            encrypted_path = Path(private) / f"{name}.cred"
+            run(
+                ["systemd-creds", "encrypt", f"--name={name}", "-", str(encrypted_path)],
+                input=value,
+            )
+            encrypted = encrypted_path.read_bytes()
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=parent)
+        descriptor = os.open(
+            temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600, dir_fd=parent
         )
-        os.chown(temporary, uid, gid)
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, directory / f"{name}.cred")
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(encrypted)
+                handle.flush()
+                os.fchown(handle.fileno(), uid, gid)
+                os.fchmod(handle.fileno(), 0o600)
+                os.fsync(handle.fileno())
+            os.replace(temporary, f"{name}.cred", src_dir_fd=parent, dst_dir_fd=parent)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary, dir_fd=parent)
+            raise
+        os.fsync(parent)
     finally:
-        temporary.unlink(missing_ok=True)
-    descriptor = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+        os.close(parent)
 
 
 def remove(directory: Path, name: str, uid: int) -> None:
-    _checked_directory(directory, uid)
-    (directory / f"{name}.cred").unlink(missing_ok=True)
+    parent = _open_directory(directory, uid)
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(f"{name}.cred", dir_fd=parent)
+    finally:
+        os.close(parent)
 
 
 def render_dropin(

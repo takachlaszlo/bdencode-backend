@@ -225,11 +225,13 @@ def _label(codec: str) -> str:
     return AUDIO_CODEC_LABELS.get(codec, codec)
 
 
-def _ncore(encoder: str, planned: Sequence[_Planned]) -> list[TrackerFinding]:
+def _ncore(encoder: str, planned: Sequence[_Planned], height: int | None = None) -> list[TrackerFinding]:
     findings: list[TrackerFinding] = []
     audio = [item for item in planned if item.kind is StreamKind.AUDIO]
     subtitles = [item for item in planned if item.kind is StreamKind.SUBTITLE]
-    uhd = encoder == "x265"
+    # The picture decides the rule set: a 1080p x265 encode follows the 1080p
+    # rules.  Only without a known height does the encoder stand in for it.
+    uhd = height > 1080 if height is not None else encoder == "x265"
     allowed = NCORE_2160P_AUDIO if uhd else NCORE_1080P_AUDIO
     resolution = "2160p" if uhd else "1080p"
     for item in audio:
@@ -585,6 +587,8 @@ def tracker_findings(
     if profile is TrackerProfile.NONE:
         return ()
     planned = _with_external(_planned(playlist, tracks), external)
+    videos = playlist.video_streams
+    height = videos[0].video.height if videos and videos[0].video else None
     if profile is TrackerProfile.NCORE:
         if remux:
             return (
@@ -599,9 +603,7 @@ def tracker_findings(
                     "info",
                 ),
             )
-        return tuple(_lossy_to_flac(planned) + _ncore(encoder, planned))
-    videos = playlist.video_streams
-    height = videos[0].video.height if videos and videos[0].video else None
+        return tuple(_lossy_to_flac(planned) + _ncore(encoder, planned, height))
     live_action_1080p = (
         height is not None and height <= 1080 and str(content_type or "").upper() != "ANIME"
     )

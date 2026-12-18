@@ -7,6 +7,8 @@ import { t } from "../i18n";
 import { Badge, Button, Card, LoadingPanel, Notice } from "./ui";
 
 const QUERY_KEY = ["tracker-settings"];
+/** When the status is read again after a key change, in milliseconds. */
+const REFRESH_DELAYS = [3000, 8000, 15000, 30000];
 
 function errorText(error: unknown): string {
   return error instanceof ApiError ? error.detail : error instanceof Error ? error.message : String(error);
@@ -31,8 +33,12 @@ function SecretRow({
 }) {
   const queryClient = useQueryClient();
   const [value, setValue] = useState("");
+  // The API restarts to load a new key, so one early refresh may still see the old
+  // process or none: ask again a few times while it comes back.
   const refresh = () => {
-    window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: QUERY_KEY }), 3000);
+    for (const delay of REFRESH_DELAYS) {
+      window.setTimeout(() => void queryClient.invalidateQueries({ queryKey: QUERY_KEY }), delay);
+    }
   };
   const save = useMutation({
     mutationFn: () => api.setTrackerSecret(kind, value),
@@ -71,15 +77,20 @@ export function TrackerSettingsPanel() {
   const status = useQuery({ queryKey: QUERY_KEY, queryFn: api.trackerSettings });
   const [url, setUrl] = useState("");
   const [username, setUsername] = useState("");
+  // Typed but not saved: a status refresh (after a key save) must not wipe it.
+  const [dirty, setDirty] = useState(false);
   useEffect(() => {
-    if (status.data) {
+    if (status.data && !dirty) {
       setUrl(status.data.qbittorrent.url);
       setUsername(status.data.qbittorrent.username);
     }
-  }, [status.data]);
+  }, [status.data, dirty]);
   const save = useMutation({
     mutationFn: () => api.saveTrackerSettings({ schema_version: 1, qbittorrent_url: url, qbittorrent_username: username }),
-    onSuccess: (data) => queryClient.setQueryData(QUERY_KEY, data),
+    onSuccess: (data) => {
+      queryClient.setQueryData(QUERY_KEY, data);
+      setDirty(false);
+    },
   });
   if (status.isLoading) return <LoadingPanel label={t("Tracker-beállítások betöltése…", "Loading the tracker settings…")} />;
   if (!status.data) return status.isError ? <Notice tone="danger">{errorText(status.error)}</Notice> : null;
@@ -103,8 +114,8 @@ export function TrackerSettingsPanel() {
         <div className="tracker-secret__head"><strong>qBittorrent</strong></div>
         <p className="muted">{t("Feltöltés után ide kerül a torrent, „bdencode” kategóriával, ezért a többi automatizmusod nem nyúl hozzá. Üresen hagyva a seedelés kézi marad.", "After the upload the torrent goes here in the “bdencode” category, so your other automations leave it alone. Left empty, seeding stays manual.")}</p>
         <div className="release-form-grid">
-          <label className="field">{t("Cím", "Address")}<input placeholder="http://127.0.0.1:8080" value={url} onChange={(event) => setUrl(event.target.value)} /></label>
-          <label className="field">{t("Felhasználó", "User name")}<input autoComplete="off" value={username} onChange={(event) => setUsername(event.target.value)} /></label>
+          <label className="field">{t("Cím", "Address")}<input placeholder="http://127.0.0.1:8080" value={url} onChange={(event) => { setUrl(event.target.value); setDirty(true); }} /></label>
+          <label className="field">{t("Felhasználó", "User name")}<input autoComplete="off" value={username} onChange={(event) => { setUsername(event.target.value); setDirty(true); }} /></label>
         </div>
         <div className="release-actions">
           <Button variant="secondary" icon={<Save size={15} />} loading={save.isPending} onClick={() => save.mutate()}>{t("Cím mentése", "Save the address")}</Button>

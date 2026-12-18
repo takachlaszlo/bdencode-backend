@@ -35,6 +35,40 @@ def test_restoring_pitch_is_rational_so_it_cannot_drift() -> None:
         render.stretch_filter(Fraction(1001, 960), "other", 48_000)
 
 
+@pytest.mark.parametrize("source_rate", [44_100, 48_000, 96_000])
+@pytest.mark.parametrize(
+    "ratio",
+    [Fraction(1000, 1001), Fraction(1001, 1000), Fraction(960, 1001), Fraction(1001, 960), Fraction(25, 24), Fraction(24, 25)],
+)
+def test_restoring_pitch_has_an_exact_chain_for_every_common_ratio(
+    ratio: Fraction, source_rate: int
+) -> None:
+    chain = render.stretch_filter(ratio, render.PITCH_RESTORE, source_rate)
+    assert chain is not None
+    steps = [step.split(":")[0].split("=") for step in chain.split(",")]
+    # Follow the rate and the duration through the chain, exactly.
+    rate, duration = Fraction(source_rate), Fraction(1)
+    for name, value in steps:
+        if name == "aresample":
+            rate = Fraction(int(value))
+        else:
+            assert name == "asetrate"
+            duration *= rate / int(value)
+            rate = Fraction(int(value))
+    assert rate == render.SAMPLE_RATE
+    assert duration == ratio
+
+
+def test_restoring_pitch_keeps_the_chains_that_were_already_exact() -> None:
+    assert render.stretch_filter(Fraction(1001, 960), render.PITCH_RESTORE, 96_000) == (
+        "aresample=100100:resampler=soxr:precision=28,asetrate=96000,"
+        "aresample=48000:resampler=soxr:precision=28"
+    )
+    assert render.stretch_filter(Fraction(25, 24), render.PITCH_RESTORE, 48_000) == (
+        "aresample=50000:resampler=soxr:precision=28,asetrate=48000"
+    )
+
+
 def test_only_dolby_decoding_turns_off_dynamic_range_compression() -> None:
     args = ["-i", "x.mkv"]
     with_drc = render.stretch_command(args, "a:0", "ac3", 2, Fraction(1), "restore", 48_000, Path("o"))
@@ -286,6 +320,19 @@ def test_a_subtitle_cut_by_a_splice_is_clipped_not_shifted() -> None:
     assert moved[0].end_ms == round(1025 * 1001 / 24)
 
 
+def test_a_subtitle_does_not_stay_on_through_an_inserted_scene() -> None:
+    # Title frames 1000..1500 are an extended scene the source lacks.
+    cues = [subtitles.Cue(39_000, 41_000, "before the inserted scene")]
+    segments = [
+        {"target_start": 0, "target_end": 1000, "offset": 0},
+        {"target_start": 1500, "target_end": 2500, "offset": -500},
+    ]
+    moved, counts = subtitles.retime(cues, segments, target_fps=FILM, donor_grid_fps=Fraction(25))
+    assert counts["clipped"] == 1
+    assert moved[0].start_ms == round(975 * 1001 / 24)
+    assert moved[0].end_ms == round(1000 * 1001 / 24)
+
+
 def test_old_hungarian_subtitle_files_are_read_as_windows_1250() -> None:
     assert subtitles.decode_text("árvíztűrő".encode("cp1250")) == "árvíztűrő"
     assert subtitles.decode_text("árvíztűrő".encode("utf-8-sig")) == "árvíztűrő"
@@ -328,14 +375,40 @@ def test_dvd_listing_gives_the_longest_title_and_its_streams() -> None:
     assert info.tracks[1].channels == 6
 
 
+def _slt(*paths: str) -> str:
+    """``7z l -slt -ba`` output: one block per member."""
+
+    return "".join(f"Path = {path}\nSize = 1073694720\nFolder = -\n\n" for path in paths)
+
+
 def test_image_members_of_the_title_set_come_in_order() -> None:
-    listing = """2023-07-17 15:54:33 .....        18432        18432  VIDEO_TS/VIDEO_TS.IFO
-2023-07-17 15:57:29 .....   1073694720   1073694720  VIDEO_TS/VTS_01_2.VOB
-2023-07-17 15:57:29 .....   1073694720   1073694720  VIDEO_TS/VTS_01_1.VOB
-2023-07-17 15:54:34 .....      1492992      1492992  VIDEO_TS/VTS_01_0.VOB
-2023-07-17 15:57:29 .....   1073694720   1073694720  VIDEO_TS/VTS_02_1.VOB
-"""
+    listing = _slt(
+        "VIDEO_TS/VIDEO_TS.IFO",
+        "VIDEO_TS/VTS_01_2.VOB",
+        "VIDEO_TS/VTS_01_1.VOB",
+        "VIDEO_TS/VTS_01_0.VOB",
+        "VIDEO_TS/VTS_02_1.VOB",
+    )
     assert source.image_vob_names(listing, 1) == ["VIDEO_TS/VTS_01_1.VOB", "VIDEO_TS/VTS_01_2.VOB"]
+
+
+def test_image_member_names_are_whole_and_cannot_read_as_switches() -> None:
+    listing = _slt(
+        "My Disc/VIDEO_TS/VTS_01_1.VOB",
+        "-ofoo/VIDEO_TS/VTS_01_2.VOB",
+        "@list/VIDEO_TS/VTS_01_3.VOB",
+        "x/VIDEO_TS/VTS_01_*.VOB",
+        "../VIDEO_TS/VTS_01_4.VOB",
+        "OTHER/VTS_01_5.VOB",
+        "video_ts/vts_01_6.vob",
+    )
+    assert source.image_vob_names(listing, 1) == [
+        "My Disc/VIDEO_TS/VTS_01_1.VOB",
+        "video_ts/vts_01_6.vob",
+    ]
+    command = source.image_extract_command(Path("-d.iso"), ["My Disc/VIDEO_TS/VTS_01_1.VOB"], Path("/w/dvd"))
+    assert command == ["7z", "e", "-y", "-o/w/dvd", "-spd", "--", "-d.iso", "My Disc/VIDEO_TS/VTS_01_1.VOB"]
+    assert source.image_list_command(Path("-d.iso")) == ["7z", "l", "-slt", "-ba", "--", "-d.iso"]
 
 
 def test_a_release_folder_with_one_image_means_that_image(tmp_path: Path) -> None:

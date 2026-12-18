@@ -92,3 +92,13 @@ def test_a_zero_rate_or_channel_count_from_the_scan_counts_as_unknown(action: st
 
     assert policy.sample_rate is None
     assert policy.channels is None
+
+
+@pytest.mark.parametrize(("core_channels", "passes"), [(6, True), (7, True), (5, False)])
+def test_the_core_of_a_6_1_dts_hd_track_may_be_5_1_or_dts_es(core_channels: int, passes: bool) -> None:
+    policy = effective_audio_policy("dts", source_codec="dts", source_profile="DTS-HD MA", source_channels=7)
+    assert policy.strategy == "dts_core_extract"
+    source = _probe("dts", channels=7)
+    encode = _probe("dts", channels=core_channels)
+    result = verify_audio_output(source, encode, policy, decoded_pcm_sha256_match=None)
+    assert result.channels_match is passes

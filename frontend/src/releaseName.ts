@@ -100,10 +100,17 @@ export function isLossyAudio(codec: string, profile?: string | null): boolean {
   return LOSSY_FAMILIES.has(audioCodecFamily(codec, profile));
 }
 
-function trackLanguage(track: TrackSelection, playlist: Playlist): string {
+/** An ISO 639-2 (or BCP-47) code as a primary BCP-47 subtag: "hun" → "hu". */
+export function primaryLanguage(code: string): string {
+  const lower = code.toLowerCase();
+  return ISO639_2_TO_BCP47[lower] ?? lower.split("-")[0];
+}
+
+/** A planned track's language: the one chosen, else the stream's own; "und" when neither is known. */
+export function trackLanguage(track: TrackSelection, playlist: Playlist): string {
   const stream = playlist.streams.find((item) => item.id === track.stream_id);
   const code = (track.language ?? "").toLowerCase();
-  if (code) return ISO639_2_TO_BCP47[code] ?? code.split("-")[0];
+  if (code) return primaryLanguage(code);
   const bcp47 = stream?.language?.bcp47 ?? "";
   return bcp47 ? bcp47.split("-")[0].toLowerCase() : "und";
 }
@@ -314,19 +321,23 @@ export interface FitNameInput {
   tag?: string;
 }
 
-/** A fitted release keeps its file's kind (encode or remux) and adds the fitted
- * languages: HUN in a Hungarian name, nothing new in an Aither one beyond what
- * its own audio rules say. */
-export function buildFitName(input: FitNameInput): string {
-  const base = titleBaseOf(input.sourceName);
-  const fitted: ReleaseAudio[] = input.externalLanguages.map((language) => ({
+/** Fitted external audio tracks (ISO 639-2 languages) as a name sees them: AC-3 dubs after the file's own audio. */
+export function fittedReleaseAudio(languages: string[]): ReleaseAudio[] {
+  return languages.map((language) => ({
     codec: "DD",
     channels: null,
     atmos: false,
     language: ISO639_2_TO_BCP47[language.toLowerCase()] ?? language.toLowerCase(),
     commentary: false,
   }));
-  const audio = [...input.audio, ...fitted];
+}
+
+/** A fitted release keeps its file's kind (encode or remux) and adds the fitted
+ * languages: HUN in a Hungarian name, nothing new in an Aither one beyond what
+ * its own audio rules say. */
+export function buildFitName(input: FitNameInput): string {
+  const base = titleBaseOf(input.sourceName);
+  const audio = [...input.audio, ...fittedReleaseAudio(input.externalLanguages)];
   if (/\.REMUX\./i.test(input.sourceName)) {
     return buildRemuxName({
       base, uhd: input.uhd, video: input.video, videoCodec: input.videoCodec,

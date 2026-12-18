@@ -19,11 +19,16 @@ if [[ "$mode" == "--runtime" ]]; then
     # Runtime starts performed by the installer/updater are validation steps
     # under the exclusive deployment lock. All other starts must fail closed
     # while any durable mutation journal is still published.
-    exec 9>"$deployment_lock"
-    # A shared probe still succeeds beside the worker's short shared claim
-    # lock; only the updater/installer's exclusive lock authorizes bypass.
-    if ! flock -s -n 9; then
-        exit 0
+    # Read-only: flock works on any descriptor, and a lock file this account
+    # cannot write (one created by root at boot) must not fail the start.  A
+    # missing lock is held by nobody.
+    if [[ -f "$deployment_lock" ]]; then
+        exec 9<"$deployment_lock"
+        # A shared probe still succeeds beside the worker's short shared claim
+        # lock; only the updater/installer's exclusive lock authorizes bypass.
+        if ! flock -s -n 9; then
+            exit 0
+        fi
     fi
 fi
 

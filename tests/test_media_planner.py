@@ -765,6 +765,42 @@ def test_native_only_scan_respects_the_playlist_limit(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("probed", [True, False])
+def test_one_playlist_with_an_empty_clip_does_not_end_the_disc_scan(
+    tmp_path: Path, probed: bool
+) -> None:
+    storage, disc = _decoy_disc(tmp_path, 3)
+    native = {
+        "playlists": [
+            {"id": "00000", "duration": 100, "streams": []},
+            # in == out: PlaylistSegment refuses it.
+            {
+                "id": "00001",
+                "duration": 100,
+                "streams": [],
+                "segments": [{"clip_id": "00001", "in_time": 5.0, "out_time": 5.0}],
+            },
+            {"id": "00002", "duration": 200, "streams": []},
+        ]
+    }
+    capabilities = (
+        ToolCapabilities(ffprobe="/usr/bin/ffprobe", ffprobe_bluray=True)
+        if probed
+        else ToolCapabilities(libbluray_json="/usr/bin/scan")
+    )
+    scanner = BluRayScanner(
+        runner=_CountingRunner(),
+        capabilities=capabilities,
+        libbluray_provider=lambda _: native,
+        source_root=storage,
+    )
+
+    result = scanner.scan(disc)
+
+    assert sorted(item.playlist_id for item in result.playlists) == ["00000", "00002"]
+    assert any("00001" in item for item in result.warnings)
+
+
 def test_series_episode_numbers_follow_playlist_order_not_runtime(
     tmp_path: Path,
 ) -> None:

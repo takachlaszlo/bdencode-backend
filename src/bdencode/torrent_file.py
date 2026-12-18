@@ -16,7 +16,10 @@ from typing import Any, Callable
 from . import __version__
 
 MIN_PIECE_EXPONENT = 18  # 256 KiB
-MAX_PIECE_EXPONENT = 26  # 64 MiB
+# 16 MiB: bigger pieces are not welcome everywhere (older clients and the
+# release profiles' default piece_size_max stop there), and an 80 GB remux still
+# stays far below the .torrent size limit (about 5000 pieces, 100 kB of hashes).
+MAX_PIECE_EXPONENT = 24
 # Far below the 1 MB limit of a .torrent file on the trackers.
 TARGET_PIECES = 2800
 READ_BYTES = 4 * 1024 * 1024
@@ -176,7 +179,9 @@ def _content_files(content: Path) -> list[tuple[Path, tuple[str, ...]]]:
     if not stat.S_ISDIR(details.st_mode):
         raise TorrentError("the torrent content must be a regular file or a folder")
     found: list[tuple[Path, tuple[str, ...]]] = []
-    for path in sorted(content.rglob("*")):
+    # Sorted by the relative parts as plain strings: Path ordering differs
+    # between Windows (case-insensitive) and POSIX, the torrent must not.
+    for path in sorted(content.rglob("*"), key=lambda item: item.relative_to(content).parts):
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
             continue

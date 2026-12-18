@@ -62,6 +62,7 @@ from .crf_search import (
     vmaf_score,
 )
 from .db import Database, StateConflictError
+from .ffmpeg_filter import filter_option_value
 from .dolby_vision_scan import detect_dolby_vision_layers
 from .object_audio_scan import detect_object_audio
 from .hdr_dynamic import (
@@ -479,6 +480,66 @@ class _BackgroundRun:
         self._cancelled.set()
         self._thread.join()
         return self._error
+
+
+def _probe_output(
+    argv: Sequence[str | os.PathLike[str]],
+    *,
+    timeout: float,
+    what: str,
+    ok_returncodes: tuple[int, ...] = (0,),
+) -> str:
+    """Run a short read-only probe and return its stdout; a failed probe raises.
+
+    An ignored exit code gave empty track lists and confusing errors much later.
+    """
+
+    completed = subprocess.run(
+        [os.fspath(item) for item in argv],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if completed.returncode not in ok_returncodes:
+        detail = sanitize_text((completed.stderr or completed.stdout or "").strip())[-400:]
+        raise RuntimeError(
+            f"{what} failed with exit code {completed.returncode}: "
+            f"{detail or 'no error output'}"
+        )
+    return completed.stdout or ""
+
+
+def _identify_tracks(path: Path) -> list[dict[str, Any]]:
+    """mkvmerge's track list of ``path`` (exit 1 means warnings only)."""
+
+    output = _probe_output(
+        ["mkvmerge", "--identify", "--identification-format", "json", str(path)],
+        timeout=600,
+        what=f"mkvmerge --identify {path.name}",
+        ok_returncodes=(0, 1),
+    )
+    return json.loads(output or "{}").get("tracks") or []
+
+
+def _raise_background_check_error(
+    error: BaseException | None, current: BaseException | None
+) -> None:
+    """Raise the background check's error in place of the encode's own, if it should win.
+
+    A failed check stops the encode through ``interrupted()``.  Left as a plain
+    interruption, the encode lane would reclaim the job and re-encode it from
+    scratch forever, so the check's real error goes to the normal failure path.
+    """
+
+    if isinstance(error, ReviewRequired):
+        raise error from None
+    if (
+        isinstance(error, Exception)
+        and not isinstance(error, ProcessInterrupted)
+        and isinstance(current, ProcessInterrupted)
+    ):
+        raise error from None
 
 
 # Twenty-five distributed probes decode roughly six minutes once the open-GOP
@@ -1647,6 +1708,18 @@ def sample_window(
     start = 300.0 if duration_seconds > 1200 else round(duration_seconds * 0.25)
     start = max(0.0, min(start, duration_seconds - length - 60.0))
     return start, length
+
+
+def _is_uhd_output(playlist: PlaylistCandidate, crop: VapourSynthCrop) -> bool:
+    """Whether the encoded picture is UHD (a cropped scope title still is)."""
+
+    streams = playlist.video_streams
+    video = streams[0].video if streams else None
+    if video is None or video.width is None or video.height is None:
+        return False
+    width = video.width - crop.left - crop.right
+    height = video.height - crop.top - crop.bottom
+    return width >= 3000 or height >= 2000
 
 
 def _clock(seconds: float) -> str:
@@ -3332,6 +3405,18 @@ def _vapoursynth_output_frame_rate(
     return format_frame_rate(rate)
 
 
+def _encode_frame_rate(
+    playlist: PlaylistCandidate, temporal_filter: TemporalFilter
+) -> str | None:
+    """The frame rate the encode receives from the VapourSynth script."""
+
+    streams = playlist.video_streams
+    video = streams[0].video if streams else None
+    if video is None:
+        return None
+    return _vapoursynth_output_frame_rate(video.frame_rate, temporal_filter)
+
+
 def _planner_crop(value: VapourSynthCrop) -> PlannerCrop:
     return PlannerCrop(value.left, value.top, value.right, value.bottom)
 
@@ -3702,6 +3787,44 @@ class PipelineWorker:
         if self._acknowledge_operator_control(job_id) is not None:
             raise ProcessInterrupted("operator control acknowledged at safe boundary")
 
+    def _settle_outcome(
+        self, job_id: str, outcome: str, transition: Callable[[], Job]
+    ) -> Job:
+        """Apply a failure/review transition, or yield to a pending pause or cancel.
+
+        The database refuses every transition but CANCELLED while a pause or
+        cancel awaits acknowledgement.  Pause pressed during the stage would
+        otherwise raise StateConflictError out of ``process_job`` and end the
+        worker process; the outcome is kept as an event so it is not lost.
+        """
+
+        controlled = self._acknowledge_operator_control(job_id)
+        if controlled is None:
+            try:
+                return transition()
+            except StateConflictError:
+                # The request may have arrived between the check and the write.
+                controlled = self._acknowledge_operator_control(job_id)
+                if controlled is None:
+                    raise
+        LOG.warning(
+            "job %s: operator control took precedence over the outcome: %s",
+            job_id,
+            outcome,
+        )
+        self.database.add_event(
+            EventCreate(
+                job_id=job_id,
+                kind="worker.outcome-deferred",
+                message=(
+                    "the stage ended while a pause or cancel was pending; "
+                    f"it would have reported: {outcome}"
+                )[:4000],
+                payload={"outcome": outcome[:2000]},
+            )
+        )
+        return controlled
+
     @staticmethod
     def _remove_interrupted_partials(paths: JobPaths) -> None:
         """Remove exact owned temporary outputs without traversing workspace links."""
@@ -3980,8 +4103,12 @@ class PipelineWorker:
                     current.state not in TERMINAL_STATES
                     and current.state is not JobState.NEEDS_REVIEW
                 ):
-                    job = self.queue.needs_review(
-                        job.id, message=str(exc), details=exc.details
+                    job = self._settle_outcome(
+                        job.id,
+                        str(exc),
+                        lambda: self.queue.needs_review(
+                            job.id, message=str(exc), details=exc.details
+                        ),
                     )
                 else:
                     job = current
@@ -4028,15 +4155,20 @@ class PipelineWorker:
                     )
                     return current
                 if current.state is JobState.COMPARISON:
-                    return self.queue.needs_review(
+                    timeout_message = (
+                        "fast comparison exceeded its bounded command/time budget"
+                    )
+                    return self._settle_outcome(
                         job.id,
-                        message=(
-                            "fast comparison exceeded its bounded command/time budget"
+                        timeout_message,
+                        lambda: self.queue.needs_review(
+                            job.id,
+                            message=timeout_message,
+                            details={
+                                "timeout_seconds": exc.timeout,
+                                "command": redact_argv(exc.cmd or ()),
+                            },
                         ),
-                        details={
-                            "timeout_seconds": exc.timeout,
-                            "command": redact_argv(exc.cmd or ()),
-                        },
                     )
                 self._fail(current, exc)
                 return self.database.get_job(job.id)
@@ -4061,21 +4193,38 @@ class PipelineWorker:
                         if isinstance(exc, ImageUploadError) and exc.provider
                         else None
                     )
-                    LOG.warning(
-                        "job %s image upload failed via %s: %s",
+                    # The stage also copies the release into completed/: a
+                    # full disk there is not an image host problem.  Same
+                    # state either way, so "retry upload" still recovers it.
+                    if isinstance(exc, ImageUploadError):
+                        failure = "image upload failed; retry is safe"
+                        LOG.warning(
+                            "job %s image upload failed via %s: %s",
+                            job.id,
+                            provider or "unselected provider",
+                            detail,
+                        )
+                    else:
+                        failure = (
+                            "not enough disk space to copy the finished release; "
+                            "free some space, then retry"
+                            if exc.errno == errno.ENOSPC
+                            else "copying the finished release failed; retry is safe"
+                        )
+                        LOG.warning("job %s %s: %s", job.id, failure, detail)
+                    return self._settle_outcome(
                         job.id,
-                        provider or "unselected provider",
-                        detail,
-                    )
-                    return self.queue.advance(
-                        job.id,
-                        JobState.UPLOAD_FAILED,
-                        message="image upload failed; retry is safe",
-                        details={
-                            "error_type": type(exc).__name__,
-                            "provider": provider,
-                            "detail": detail,
-                        },
+                        f"{failure}: {detail}",
+                        lambda: self.queue.advance(
+                            job.id,
+                            JobState.UPLOAD_FAILED,
+                            message=failure,
+                            details={
+                                "error_type": type(exc).__name__,
+                                "provider": provider,
+                                "detail": detail,
+                            },
+                        ),
                     )
                 self._fail(current, exc)
                 return self.database.get_job(job.id)
@@ -4102,6 +4251,13 @@ class PipelineWorker:
         LOG.exception("job %s failed in %s", job.id, job.state.value)
         if job.state in TERMINAL_STATES:
             return
+        self._settle_outcome(
+            job.id,
+            f"{type(exc).__name__}: {exc}",
+            lambda: self._fail_transition(job, exc),
+        )
+
+    def _fail_transition(self, job: Job, exc: Exception) -> Job:
         if job.state is JobState.SCANNING:
             scans = self.database.list_scans(job_id=job.id, limit=1)
             if scans and scans[0].status in {ScanState.PENDING, ScanState.RUNNING}:
@@ -4115,8 +4271,8 @@ class PipelineWorker:
                 )
                 # update_scan atomically transitions the owning SCANNING job
                 # to FAILED in the same transaction.
-                return
-        self.queue.fail(
+                return self.database.get_job(job.id)
+        return self.queue.fail(
             job.id,
             message=f"{type(exc).__name__}: {exc}",
             details={"stage": job.state.value, "error_type": type(exc).__name__},
@@ -4751,8 +4907,22 @@ class PipelineWorker:
             ]
             if done != [(track.stream, track.pitch, track.fill_from) for track in source.tracks]:
                 return False
-            if len(review.get("subtitles") or []) != len(source.subtitles):
+            done_subtitles = review.get("subtitles") or []
+            if len(done_subtitles) != len(source.subtitles):
                 return False
+            # A subtitle swapped or edited after the fit must be retimed again:
+            # the count alone does not notice it.
+            for item, subtitle in zip(done_subtitles, source.subtitles):
+                if not isinstance(item, Mapping):
+                    return False
+                if "path" in item and item["path"] != subtitle.path:
+                    return False
+                try:
+                    current = sha256_file(self.settings.authorize_source(subtitle.path))
+                except (ConfigurationError, OSError):
+                    return False
+                if item.get("source_sha256") != current:
+                    return False
         return True
 
     def _remux_preparation_is_current(self, job: Job, paths: JobPaths) -> bool:
@@ -6746,6 +6916,10 @@ class PipelineWorker:
                 if selection.tracker_profile is not TrackerProfile.NONE
                 else ()
             ),
+            # The script's output rate: chapter key frames land on a real frame.
+            frame_rate=_encode_frame_rate(
+                scan.playlist(selection.playlist_id), selection.temporal_filter
+            ),
         )
         inputs = {
             "policy_schema_version": 3,
@@ -6889,9 +7063,7 @@ class PipelineWorker:
                 _write_stage(marker, inputs, [paths.encoded_video])
         except BaseException:
             if check is not None:
-                error = check.cancel()
-                if isinstance(error, ReviewRequired):
-                    raise error from None
+                _raise_background_check_error(check.cancel(), sys.exc_info()[1])
             raise
         with self._step(paths, "integrity", ("Forrás-integritás ellenőrzése", "Source integrity check")):
             if check is not None:
@@ -9451,8 +9623,8 @@ class PipelineWorker:
     ) -> list[list[str]]:
         """Measure only one selected proof pair, never the complete title."""
 
-        ssim_stats = str(ssim_output).replace("\\", "/").replace(":", "\\:")
-        psnr_stats = str(psnr_output).replace("\\", "/").replace(":", "\\:")
+        ssim_stats = filter_option_value(ssim_output)
+        psnr_stats = filter_option_value(psnr_output)
         filter_value = (
             "[0:v]format=gbrp16le,split=2[r1][r2];"
             "[1:v]format=gbrp16le,split=2[e1][e2];"
@@ -11245,7 +11417,38 @@ class PipelineWorker:
             )
         return value
 
+    @staticmethod
+    def _remove_external_links(directory: Path) -> None:
+        """Drop the DVD-folder VOB links once their user is done.
+
+        Links left in the job tree point outside it; only the links go, never
+        their targets (``unlink`` does not follow them).
+        """
+
+        dvd = directory / "dvd"
+        if not dvd.is_dir() or dvd.is_symlink():
+            return
+        for item in dvd.iterdir():
+            if item.is_symlink():
+                item.unlink(missing_ok=True)
+
     def _fit_external_source(
+        self,
+        paths: JobPaths,
+        source: external_spec.ExternalSource,
+        target_fps: Fraction,
+        title_signature: Path,
+        reference_sha256: str,
+        title_audio: Mapping[str, tuple[int, str, int | None]] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            return self._fit_external_source_linked(
+                paths, source, target_fps, title_signature, reference_sha256, title_audio
+            )
+        finally:
+            self._remove_external_links(self._external_root(paths) / source.id)
+
+    def _fit_external_source_linked(
         self,
         paths: JobPaths,
         source: external_spec.ExternalSource,
@@ -11441,11 +11644,13 @@ class PipelineWorker:
                 cwd=directory,
                 stderr_path=paths.logs / f"external-{source.id}-{stem}-probe.log",
             )
-            completed = subprocess.run(
-                external_render.dialnorm_command(sample),
-                capture_output=True, text=True, timeout=60, check=False,
+            dialnorm = external_render.parse_dialnorm(
+                _probe_output(
+                    external_render.dialnorm_command(sample),
+                    timeout=60,
+                    what="mediainfo dialnorm probe",
+                )
             )
-            dialnorm = external_render.parse_dialnorm(completed.stdout)
         bit_rate = details.bit_rate
         if bit_rate is None and details.codec in {"ac3", "eac3"}:
             bit_rate = self._external_bit_rate(input_args, track.stream)
@@ -11583,15 +11788,15 @@ class PipelineWorker:
         return json.loads(report_path.read_text(encoding="utf-8"))
 
     def _external_bit_rate(self, input_args: Sequence[str], specifier: str) -> int | None:
-        completed = subprocess.run(
+        value = _probe_output(
             [
                 "ffprobe", "-hide_banner", "-v", "error", *input_args,
                 "-select_streams", specifier,
                 "-show_entries", "stream=bit_rate", "-of", "csv=p=0",
             ],
-            capture_output=True, text=True, timeout=600, check=False,
-        )
-        value = (completed.stdout or "").strip().splitlines()
+            timeout=600,
+            what=f"ffprobe bit rate of {specifier}",
+        ).strip().splitlines()
         return int(value[0]) if value and value[0].strip().isdigit() else None
 
     def _retime_external_subtitle(
@@ -11623,6 +11828,7 @@ class PipelineWorker:
         atomic_write_text(output, external_subtitles.render_srt(moved))
         return {
             "file": output.name,
+            "path": subtitle.path,
             "language": subtitle.language,
             "source_sha256": hashlib.sha256(raw).hexdigest(),
             "map_sha256": map_sha256,
@@ -11690,11 +11896,7 @@ class PipelineWorker:
                     subtitles.append(
                         {"subtitle": subtitle, "path": directory / report["file"]}
                     )
-            identified = subprocess.run(
-                ["mkvmerge", "--identify", "--identification-format", "json", str(base)],
-                capture_output=True, text=True, timeout=600, check=False,
-            )
-            base_tracks = (json.loads(identified.stdout or "{}")).get("tracks") or []
+            base_tracks = _identify_tracks(base)
             video_start = self._external_video_start(base)
             command = external_merge_command(
                 paths.work / "output.merged.mkv",
@@ -11729,11 +11931,13 @@ class PipelineWorker:
                 (item["directory"] / item["path"].name).with_suffix(".stretched.f32").unlink(missing_ok=True)
 
     def _external_video_start(self, path: Path) -> float:
-        completed = subprocess.run(
-            external_source.first_time_command(["-i", str(path)], "v:0"),
-            capture_output=True, text=True, timeout=600, check=False,
+        value = external_source.parse_first_time(
+            _probe_output(
+                external_source.first_time_command(["-i", str(path)], "v:0"),
+                timeout=600,
+                what=f"video start time of {path.name}",
+            )
         )
-        value = external_source.parse_first_time(completed.stdout)
         return value if value is not None else 0.0
 
     def _verify_external_merge(
@@ -11746,16 +11950,7 @@ class PipelineWorker:
         audio: Sequence[Mapping[str, Any]],
         video_start: float,
     ) -> None:
-        final_tracks = (
-            json.loads(
-                subprocess.run(
-                    ["mkvmerge", "--identify", "--identification-format", "json", str(merged)],
-                    capture_output=True, text=True, timeout=600, check=False,
-                ).stdout
-                or "{}"
-            ).get("tracks")
-            or []
-        )
+        final_tracks = _identify_tracks(merged)
         order = external_final_audio_order(base_tracks, audio)
         hashes: dict[str, list[str]] = {}
         # Base streams in the merged file, by their place in each file.
@@ -11876,6 +12071,15 @@ class PipelineWorker:
         self, paths: JobPaths, item: Mapping[str, Any], stretched: Path
     ) -> None:
         """A finished merge deleted these samples; a repeated one needs them for its proof."""
+
+        try:
+            self._stretch_external_again_linked(paths, item, stretched)
+        finally:
+            self._remove_external_links(item["directory"])
+
+    def _stretch_external_again_linked(
+        self, paths: JobPaths, item: Mapping[str, Any], stretched: Path
+    ) -> None:
 
         directory: Path = item["directory"]
         review = item["review"]
@@ -12036,11 +12240,7 @@ class PipelineWorker:
         self._restore_base_mux(paths)
         scan, selection = self._load_scan_and_selection(job, paths)
         playlist = scan.playlist(selection.playlist_id)
-        identified = subprocess.run(
-            ["mkvmerge", "--identify", "--identification-format", "json", str(paths.reference)],
-            capture_output=True, text=True, timeout=600, check=False,
-        )
-        file_tracks = json.loads(identified.stdout or "{}").get("tracks") or []
+        file_tracks = _identify_tracks(paths.reference)
         command, reference_maps, kept_maps = fit_base_mux_command(
             paths.muxed_output,
             paths.reference,
@@ -12314,6 +12514,14 @@ class PipelineWorker:
         return files
 
     def _remux_demux(self, job: Job, paths: JobPaths) -> None:
+        try:
+            self._remux_demux_in_prefix(job, paths)
+        finally:
+            # eac3to is done (or failed): its Wine prefix (about 100 MB, with
+            # links out of the job) is not needed again; a retry makes a new one.
+            shutil.rmtree(paths.work / "wine", ignore_errors=True)
+
+    def _remux_demux_in_prefix(self, job: Job, paths: JobPaths) -> None:
         scan, selection = self._load_scan_and_selection(job, paths)
         plan = self._load_remux_plan(job, paths, scan)
         root = self._remux_root(paths)
@@ -12382,8 +12590,6 @@ class PipelineWorker:
                 },
             )
             _write_stage(marker, inputs, files)
-        # eac3to is done: its Wine prefix (about 100 MB) is not needed again.
-        shutil.rmtree(paths.work / "wine", ignore_errors=True)
         report = json.loads(findings_path.read_text(encoding="utf-8"))
         errors = [item["text"] for item in report["findings"] if item["severity"] == "error"]
         if errors:
@@ -12992,7 +13198,9 @@ class PipelineWorker:
                     raise ReviewRequired(
                         f"clip {segment.clip_id}: the first subtitle packet is unreadable: {exc}"
                     ) from exc
-                if first is not None and first < out_time:
+                # A packet before the clip's in point is not part of the title
+                # (it would give a time before this segment even starts).
+                if first is not None and in_time <= first < out_time:
                     return title + first - in_time
             title += out_time - in_time
         return None
@@ -13018,6 +13226,8 @@ class PipelineWorker:
                     ],
                     capture_output=True, text=True, timeout=120, check=False,
                 )
+                if completed.returncode != 0:
+                    return 0
                 return int(completed.stdout.strip().splitlines()[0])
             except (OSError, subprocess.SubprocessError, IndexError, ValueError):
                 return 0
@@ -14397,10 +14607,12 @@ class PipelineWorker:
 
         if selection.tracker_profile is not TrackerProfile.NCORE:
             return None
+        playlist = scan.playlist(selection.playlist_id)
         window = sample_window(
-            duration_seconds=scan.playlist(selection.playlist_id).duration_seconds,
+            duration_seconds=playlist.duration_seconds,
             size_bytes=final_output.stat().st_size,
-            uhd=selection.settings.encoder is VideoEncoder.X265,
+            # UHD is the picture size, not the codec: x265 also encodes 1080p.
+            uhd=_is_uhd_output(playlist, selection.crop),
         )
         if window is None:
             return None
@@ -14797,7 +15009,12 @@ def run_worker(
                 maintain_backups()
                 time.sleep(idle_sleep)
                 continue
-            worker.process_job(job)
+            try:
+                worker.process_job(job)
+            except Exception:
+                # Like the preparation lane: one job's unexpected error must not
+                # end the process (and the scan running beside it).
+                LOG.exception("encode lane failed; retrying after poll interval")
             # A processing review/upload pause intentionally keeps the encode
             # lane. Polling lets an API action resume it without a restart.
             time.sleep(idle_sleep)

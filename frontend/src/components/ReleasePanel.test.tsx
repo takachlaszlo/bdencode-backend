@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import type { ReleasePreparation, ReleaseValidationResult } from "../api/types";
-import { makeJob } from "../test/fixtures";
+import { makeJob, makeScan } from "../test/fixtures";
 import { renderApp } from "../test/render";
 import { ReleasePanel } from "./ReleasePanel";
 
@@ -188,6 +188,68 @@ describe("ReleasePanel 2.1 release workflow", () => {
 
     expect(await screen.findByRole("textbox", { name: "Forrás" })).toHaveValue("Blu-ray");
     expect(screen.getByRole("textbox", { name: "Felbontás" })).toHaveValue("1080p");
+  });
+
+  it("takes a remux's video, the copied tracks' codecs and the disc languages from the scan", async () => {
+    const scan = makeScan();
+    const [video, english] = scan.playlists[0].streams;
+    scan.disc_kind = "uhd";
+    scan.playlists[0].streams = [
+      { ...video, codec: "hevc", video: { ...video.video!, width: 3840, height: 2160 } },
+      { ...english, codec: "truehd", channels: 8 },
+      { ...english, id: "audio:4353", codec: "pcm_bluray", channels: 2, language: { iso639_2t: "hun", bcp47: "hu", confidence: 1, needs_review: false } },
+    ];
+    const remuxJob = makeJob({
+      state: "COMPLETED",
+      disc_type: "AUTO",
+      output_path: "/release/Film.2020.2160p.UHD.BluRay.REMUX.HEVC.TrueHD.7.1-TAG.mkv",
+      selection: {
+        mode: "remux",
+        playlist_id: "00001",
+        tracks: [
+          { stream_id: "audio:4352", action: "copy", language: null, order: 0 },
+          { stream_id: "audio:4353", action: "copy", language: null, order: 1 },
+        ],
+      },
+    });
+    renderApp(<ReleasePanel job={remuxJob} scan={scan} />);
+
+    expect(await screen.findByRole("textbox", { name: "Forrás" })).toHaveValue("UHD Blu-ray");
+    expect(screen.getByRole("textbox", { name: "Felbontás" })).toHaveValue("2160p");
+    expect(screen.getByRole("textbox", { name: "Videokodek" })).toHaveValue("H.265");
+    expect(screen.getByRole("textbox", { name: /^Audiókodekek/ })).toHaveValue("TrueHD, FLAC");
+    expect(screen.getByRole("textbox", { name: /^Nyelvek/ })).toHaveValue("en, hu");
+  });
+
+  it("names a copied track's codec and an encode's converted one", async () => {
+    const scan = makeScan();
+    const [video, english] = scan.playlists[0].streams;
+    scan.playlists[0].streams = [video, english, { ...english, id: "audio:4353", codec: "dts", codec_profile: "DTS-HD MA" }];
+    const encodeJob = makeJob({
+      state: "COMPLETED",
+      output_path: "/release/Film.2020.1080p.BluRay.x264.mkv",
+      selection: {
+        playlist_id: "00001",
+        video: { settings: { encoder: "x264" } },
+        tracks: [
+          { stream_id: "audio:4352", action: "copy", language: null, order: 0 },
+          { stream_id: "audio:4353", action: "eac3", language: "hun", order: 1 },
+        ],
+      },
+    });
+    renderApp(<ReleasePanel job={encodeJob} scan={scan} />);
+
+    expect(await screen.findByRole("textbox", { name: /^Audiókodekek/ })).toHaveValue("AC-3, E-AC-3");
+    expect(screen.getByRole("textbox", { name: /^Nyelvek/ })).toHaveValue("en, hu");
+    expect(screen.getByRole("textbox", { name: "Felbontás" })).toHaveValue("1080p");
+  });
+
+  it("offers no description copy the backend has nothing for", async () => {
+    vi.mocked(api.releasePreparations).mockResolvedValue([readyPreparation]);
+    renderApp(<ReleasePanel job={completedJob} />);
+
+    expect(await screen.findByRole("button", { name: "Validálás" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Leírás másolása" })).not.toBeInTheDocument();
   });
 
   it("exposes the valid READY preparation actions and pins mutations to its version", async () => {

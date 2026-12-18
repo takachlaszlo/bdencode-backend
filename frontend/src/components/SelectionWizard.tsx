@@ -73,6 +73,7 @@ import {
   plannedDynamicRange,
   releaseAudio,
   buildFitName,
+  fittedReleaseAudio,
   isLossyAudio,
   rememberedNamingStyle,
   rememberedReleaseTag,
@@ -662,22 +663,28 @@ export function SelectionWizard({
 
   function applyTrackerArrangement(profile: TrackerProfile) {
     if (!playlist) return;
-    const result = arrangeForTracker(profile, tracks, playlist, encoder, job.content_type);
+    const result = arrangeForTracker(profile, tracks, playlist, { contentType: job.content_type, externalLanguages: externalAudioLanguages() });
     setTracks(remuxMode ? remuxTracks(result.tracks, playlist) : result.tracks);
     setArrangementNotes(result.notes.length ? result.notes : [t("A sávterv már megfelel a szabályoknak.", "The track plan already meets the rules.")]);
     setValidation(null);
+  }
+
+  /** The fitted external audio tracks' languages (ISO 639-2), in every mode. */
+  function externalAudioLanguages(): string[] {
+    return externalSources.flatMap((source) => source.tracks.map((track) => track.language));
   }
 
   /** The name the chosen rules build from the file's data, or null before a playlist. */
   function composeName(tag: string): string | null {
     if (!playlist) return null;
     const base = titleBaseOf(outputName || job.name || basename(scan.source));
+    const externalLanguages = externalAudioLanguages();
     if (fitMode) {
       return buildFitName({
         sourceName: basename(scan.source),
         style: nameStyle,
         audio: releaseAudio(tracks, playlist),
-        externalLanguages: externalSources.flatMap((source) => source.tracks.map((track) => track.language)),
+        externalLanguages,
         video: videoStream?.video,
         videoCodec: videoStream?.codec ?? "h264",
         uhd: scan.disc_kind === "uhd",
@@ -691,7 +698,7 @@ export function SelectionWizard({
         uhd: scan.disc_kind === "uhd",
         video: videoStream?.video,
         videoCodec: videoStream?.codec ?? "h264",
-        audio: remuxReleaseAudio(tracks, playlist),
+        audio: [...remuxReleaseAudio(tracks, playlist), ...fittedReleaseAudio(externalLanguages)],
         dynamicRange: remuxDynamicRange(videoStream?.video),
         tag,
         style: nameStyle,
@@ -701,7 +708,7 @@ export function SelectionWizard({
       base,
       encoder,
       style: nameStyle,
-      audio: releaseAudio(tracks, playlist),
+      audio: [...releaseAudio(tracks, playlist), ...fittedReleaseAudio(externalLanguages)],
       dynamicRange: plannedDynamicRange(encoder, videoStream?.video, dynamicHdr, temporalFilter),
       tag,
     });
@@ -724,7 +731,12 @@ export function SelectionWizard({
   }
 
   function updateTrack(streamId: string, update: Partial<TrackSelection>) {
-    setTracks((current) => current.map((item) => item.stream_id === streamId ? { ...item, ...update } : item));
+    // The backend wants exactly one default audio track: a new one replaces the old.
+    const kindOf = (id: string) => playlist?.streams.find((stream) => stream.id === id)?.kind;
+    const exclusiveDefault = update.default === true && kindOf(streamId) === "audio";
+    setTracks((current) => current.map((item) => item.stream_id === streamId
+      ? { ...item, ...update }
+      : exclusiveDefault && item.default && kindOf(item.stream_id) === "audio" ? { ...item, default: false } : item));
     setValidation(null);
   }
 
@@ -816,9 +828,9 @@ export function SelectionWizard({
       ? false
       : step === 2
       ? hasCompleteTrackPlan && (fitMode || unclassifiedRetainedSubtitles.length === 0)
-      : step === 3
-        ? Boolean(outputName.trim())
-        : true;
+      : true;
+  // The name is entered on the last step, so only checking and approving need it.
+  const hasOutputName = Boolean(outputName.trim());
 
   return (
     <div className="selection-wizard">
@@ -1277,6 +1289,7 @@ export function SelectionWizard({
             <label className="field">
               <span>{t("Kimeneti fájlnév", "Output file name")}</span>
               <div className="input-suffix"><input ref={outputNameInput} value={outputName} onChange={(event) => { setOutputName(event.target.value); setNameEdited(true); setValidation(null); }} /><span>.mkv</span></div>
+              {!hasOutputName && <small role="alert">{t("Adj meg kimeneti fájlnevet.", "Enter an output file name.")}</small>}
             </label>
             <div className="release-name-tools">
               <label className="field">
@@ -1433,9 +1446,9 @@ export function SelectionWizard({
               </>
             )}
             {!validation ? (
-              <Button icon={<Check size={17} />} onClick={() => validate.mutate()} loading={validate.isPending} disabled={!untouched && needsColorConfirmation && !colorConfirmed}>{t("Terv ellenőrzése", "Check plan")}</Button>
+              <Button icon={<Check size={17} />} onClick={() => validate.mutate()} loading={validate.isPending} disabled={!hasOutputName || (!untouched && needsColorConfirmation && !colorConfirmed)}>{t("Terv ellenőrzése", "Check plan")}</Button>
             ) : (
-              <Button icon={<Clapperboard size={18} />} onClick={() => save.mutate()} loading={save.isPending}>{t("Jóváhagyás és automatikus indítás", "Approve and start automatically")}</Button>
+              <Button icon={<Clapperboard size={18} />} onClick={() => save.mutate()} loading={save.isPending} disabled={!hasOutputName}>{t("Jóváhagyás és automatikus indítás", "Approve and start automatically")}</Button>
             )}
           </Card>
         </div>

@@ -220,3 +220,24 @@ def test_v3_guard_rejects_unplanned_action(
     helper, archive = guard_fixture(tmp_path)
     with pytest.raises(apt_transaction.TransactionError, match="unplanned"):
         invoke_guard(helper, archive, monkeypatch, package="mkvtoolnix")
+
+
+def test_an_interrupted_dpkg_journal_is_finished_before_a_rollback(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    class Probe(apt_transaction.AptTransaction):
+        DPKG_UPDATES = tmp_path / "updates"
+
+        def __init__(self) -> None:
+            pass
+
+        def run(self, argv, **_kwargs):  # type: ignore[override]
+            calls.append(list(argv))
+
+    probe = Probe()
+    assert probe.finish_interrupted_dpkg() is False  # no journal directory
+    Probe.DPKG_UPDATES.mkdir()
+    assert probe.finish_interrupted_dpkg() is False  # an empty journal
+    (Probe.DPKG_UPDATES / "0001").write_text("x", encoding="ascii")
+    assert probe.finish_interrupted_dpkg() is True
+    assert calls == [["dpkg", "--force-confdef", "--force-confold", "--configure", "-a"]]

@@ -171,6 +171,13 @@ function isExternalReview(job: Job): boolean {
   return Array.isArray(stored) && stored.length > 0;
 }
 
+/** The job page of the route's job: a new job id mounts a fresh page, so no tab,
+ * dialog or one-shot ref carries over from the job seen before. */
+export function JobDetailRoute() {
+  const { jobId = "" } = useParams();
+  return <JobDetailPage key={jobId} />;
+}
+
 export function JobDetailPage() {
   const { jobId = "" } = useParams();
   const location = useLocation();
@@ -550,7 +557,7 @@ export function JobDetailPage() {
         )}
         {tab === "comparison" && <>{!isRemuxJob(job) && !isFitJob(job) && <EvaluationCard job={job} />}<ComparisonPanel artifacts={artifacts} /></>}
         {tab === "player" && job.state === "COMPLETED" && <PlayerPanel jobId={job.id} />}
-        {tab === "release" && <ReleasePanel job={job} outputArtifact={completedOutput} />}
+        {tab === "release" && <ReleasePanel job={job} outputArtifact={completedOutput} scan={scan} />}
         {tab === "events" && <EventTimeline events={events} loading={eventsQuery.isLoading} />}
         {tab === "files" && <ArtifactsPanel artifacts={artifacts} />}
       </div>

@@ -354,3 +354,27 @@ def test_a_missing_bdj_jar_is_the_same_harmless_runtime_gap() -> None:
     assert diagnostic.code == "bdj_runtime_unavailable" and diagnostic.count == 2
     assert diagnostic.severity is DiagnosticSeverity.WARNING
     assert not diagnostic.requires_review
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs setsid and process groups")
+def test_capture_timeout_does_not_hang_on_a_detached_grandchild(tmp_path: Path) -> None:
+    import os
+    import shutil
+    import signal
+
+    if shutil.which("setsid") is None:
+        pytest.skip("setsid is not installed")
+    pid_file = tmp_path / "grandchild.pid"
+    script = f"setsid sleep 30 & echo $! > {pid_file}; sleep 30"
+    started = time.monotonic()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            CommandRunner().capture(["sh", "-c", script], timeout=0.5, check=False)
+        # The killed group's pipes stay open in the grandchild: the drain is bounded.
+        assert time.monotonic() - started < 20
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass

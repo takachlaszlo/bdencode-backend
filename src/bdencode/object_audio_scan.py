@@ -59,6 +59,15 @@ def _with_object_audio(playlist: PlaylistCandidate, pids: frozenset[int]) -> Pla
     )
 
 
+def _clip_path(disc_root: Path, clip: str) -> Path:
+    """The clip's file; some discs (and copies of them) name it in upper case."""
+
+    stream = disc_root / "BDMV" / "STREAM"
+    lower = stream / f"{clip}.m2ts"
+    upper = stream / f"{clip}.M2TS"
+    return upper if not lower.is_file() and upper.is_file() else lower
+
+
 def detect_object_audio(
     scan: DiscScan,
     disc_root: Path,
@@ -85,12 +94,13 @@ def detect_object_audio(
         if not carrying or not playlist.segments or playlist.duration_seconds < longest * 0.5:
             updated.append(playlist)
             continue
-        clip = playlist.segments[0].clip_id
+        # The first clip is often a short silent logo; the longest one is the film.
+        clip = max(playlist.segments, key=lambda segment: segment.duration_seconds).clip_id
         if clip not in answers:
             report = work / f"mediainfo-{clip}.json"
             try:
                 run(
-                    [mediainfo, "--Output=JSON", str(disc_root / "BDMV" / "STREAM" / f"{clip}.m2ts")],
+                    [mediainfo, "--Output=JSON", str(_clip_path(disc_root, clip))],
                     cwd=work,
                     stdout_path=report,
                     stderr_path=logs / "object-audio-probe.log",

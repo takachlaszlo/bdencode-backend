@@ -21,6 +21,7 @@ KIND_DVD_FOLDER = "dvd-folder"
 KIND_DVD_IMAGE = "dvd-image"
 
 _VOB_NAME = re.compile(r"^VTS_(\d\d)_([1-9])\.VOB$", re.IGNORECASE)
+_IMAGE_VOB_MEMBER = re.compile(r"(?:[^/]+/)*VIDEO_TS/VTS_\d\d_\d\.VOB", re.IGNORECASE)
 _LSDVD_TITLE = re.compile(r"^Title:\s*(\d+),\s*Length:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 _LSDVD_VTS = re.compile(r"VTS:\s*(\d+).*?FPS:\s*([\d.]+).*?Width:\s*(\d+),\s*Height:\s*(\d+)")
 _LSDVD_AUDIO = re.compile(
@@ -258,25 +259,43 @@ def probe_source(path: Path, *, run: Any = subprocess.run) -> SourceInfo:
     return probe_dvd(kind, resolved, run=run)
 
 
+def _safe_member(name: str) -> bool:
+    """A VOB member name that 7z can only read as that one file."""
+
+    if not _IMAGE_VOB_MEMBER.fullmatch(name) or "*" in name or "?" in name:
+        return False
+    # A component starting with - or @ would read as a switch or a list file.
+    return all(part not in {".", ".."} and part[0] not in "-@" for part in name.split("/"))
+
+
 def image_vob_names(listing: str, title_set: int) -> list[str]:
-    """The title set's ``VIDEO_TS/VTS_nn_m.VOB`` members in a ``7z l`` listing, in order."""
+    """The title set's ``VIDEO_TS/VTS_nn_m.VOB`` members in a ``7z l -slt`` listing, in order.
+
+    The technical listing gives each name whole on its own ``Path = `` line, so
+    a name with spaces is not cut; any name 7z could take for something other
+    than that one member is left out.
+    """
 
     found: list[tuple[int, str]] = []
     for line in listing.splitlines():
-        name = line.strip().split(" ")[-1].replace("\\", "/")
-        base = name.rsplit("/", 1)[-1]
-        match = _VOB_NAME.match(base)
+        if not line.startswith("Path = "):
+            continue
+        name = line[len("Path = ") :]
+        if not _safe_member(name):
+            continue
+        match = _VOB_NAME.match(name.rsplit("/", 1)[-1])
         if match and int(match.group(1)) == title_set:
             found.append((int(match.group(2)), name))
     return [name for _number, name in sorted(found)]
 
 
 def image_list_command(image: Path) -> list[str]:
-    return ["7z", "l", "-ba", str(image)]
+    return ["7z", "l", "-slt", "-ba", "--", str(image)]
 
 
 def image_extract_command(image: Path, names: Sequence[str], directory: Path) -> list[str]:
-    return ["7z", "e", "-y", f"-o{directory}", str(image), *names]
+    # -spd: no wildcards; --: neither the image nor a member reads as a switch.
+    return ["7z", "e", "-y", f"-o{directory}", "-spd", "--", str(image), *names]
 
 
 def folder_vobs(folder: Path, title_set: int) -> list[Path]:

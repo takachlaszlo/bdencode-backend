@@ -818,6 +818,42 @@ describe("SelectionWizard", () => {
     expect(defaults[defaults.length - 1].checked).toBe(false);
   });
 
+  it("keeps the wizard usable when the name is cleared on the last step and the plan is gone back to", async () => {
+    const user = userEvent.setup();
+    const view = renderApp(
+      <SelectionWizard job={makeJob({ state: "AWAITING_SELECTION" })} scan={makeScan()} onComplete={vi.fn()} />,
+    );
+
+    await user.click(view.getByRole("button", { name: "Tovább" }));
+    await user.click(view.getByRole("button", { name: "Tovább" }));
+    await user.click(view.getByRole("button", { name: "Tovább" }));
+    const name = view.getByDisplayValue(/BluRay/);
+    await user.clear(name);
+    expect(view.getByRole("button", { name: "Terv ellenőrzése" })).toBeDisabled();
+    expect(view.getByText("Adj meg kimeneti fájlnevet.")).toBeInTheDocument();
+
+    await user.click(view.getByRole("button", { name: "Vissza" }));
+    expect(view.getByRole("button", { name: "Tovább" })).toBeEnabled();
+    await user.click(view.getByRole("button", { name: "Tovább" }));
+    await user.type(view.getByRole("textbox", { name: /Kimeneti fájlnév/ }), "Film.1080p.BluRay.x264");
+    expect(view.getByRole("button", { name: "Terv ellenőrzése" })).toBeEnabled();
+  });
+
+  it("keeps a single default audio track when another one is made default", async () => {
+    const user = userEvent.setup();
+    const view = renderApp(
+      <SelectionWizard job={makeJob({ state: "AWAITING_SELECTION" })} scan={makeScanWithTrueHdAndHungarianDub()} onComplete={vi.fn()} />,
+    );
+
+    await user.click(view.getByRole("button", { name: "Tovább" }));
+    // The Hungarian dub starts omitted; keep it first.
+    await user.click(view.getAllByRole("button", { name: "Copy" })[1]);
+    const defaults = () => view.getAllByRole("checkbox", { name: "Alapértelmezett" }) as HTMLInputElement[];
+    expect(defaults().map((item) => item.checked)).toEqual([true, false]);
+    await user.click(defaults()[1]);
+    expect(defaults().map((item) => item.checked)).toEqual([false, true]);
+  });
+
   it("explains a taken output name and leads to the name field", async () => {
     const user = userEvent.setup();
     vi.mocked(api.validateSelection).mockRejectedValueOnce(new ApiError(

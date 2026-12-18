@@ -1,12 +1,12 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Route, Routes } from "react-router";
+import { Route, Routes, useNavigate } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import { setLanguage } from "../i18n";
 import { makeJob } from "../test/fixtures";
 import { renderApp } from "../test/render";
-import { JobDetailPage } from "./JobDetailPage";
+import { JobDetailPage, JobDetailRoute } from "./JobDetailPage";
 
 vi.mock("../api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/client")>();
@@ -81,6 +81,29 @@ describe("JobDetailPage failed-job retry", () => {
     vi.mocked(api.jobReview).mockResolvedValue({ state: "NEEDS_REVIEW", kind: "other", message: null, details: {}, resume_state: null, language: null, upload: null });
     vi.mocked(api.runtimeCapabilities).mockResolvedValue({});
     vi.mocked(api.releasePreparations).mockResolvedValue([]);
+  });
+
+  it("opens another job with a fresh page: the tab chosen on the previous job does not carry over", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.job).mockImplementation(async (id: string) => ({ ...failedJob, id }));
+    function OtherJobLink() {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate("/jobs/job-2")}>job-2</button>;
+    }
+    renderApp(
+      <Routes>
+        <Route path="/jobs/:jobId" element={<><JobDetailRoute /><OtherJobLink /></>} />
+      </Routes>,
+      "/jobs/job-1",
+    );
+
+    await user.click(await screen.findByRole("tab", { name: "Beállítások" }));
+    expect(screen.getByRole("tab", { name: "Beállítások" })).toHaveAttribute("aria-selected", "true");
+
+    await user.click(screen.getByRole("button", { name: "job-2" }));
+    await waitFor(() => expect(api.job).toHaveBeenCalledWith("job-2"));
+    expect(await screen.findByRole("tab", { name: "Áttekintés" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Beállítások" })).toHaveAttribute("aria-selected", "false");
   });
 
   it("confirms retry, reuses checkpoints and refreshes the job navigation state", async () => {

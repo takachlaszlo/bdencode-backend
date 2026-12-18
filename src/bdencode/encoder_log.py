@@ -92,6 +92,10 @@ def read_encoder_log(job_root: Path) -> dict[str, Any]:
     except OSError:
         return {"available": False}
     cleaned = sanitize_text(clean_encoder_log(raw), replacements={str(job_root): "<job>"})
+    # The closing statistics are at the very end: read them (and the encoder
+    # name) before a long log is cut, or a big x265 log never shows them.
+    encoder = _encoder_name(cleaned)
+    summary = _summary(cleaned.splitlines())
     truncated = len(cleaned.encode("utf-8")) > MAX_CLEAN_BYTES
     if truncated:
         cleaned = cleaned.encode("utf-8")[:MAX_CLEAN_BYTES].decode("utf-8", errors="ignore")
@@ -99,10 +103,9 @@ def read_encoder_log(job_root: Path) -> dict[str, Any]:
     options = next(
         (match.group(1) for line in lines if (match := _OPTIONS.search(line))), None
     )
-    summary = _summary(lines)
     return {
         "available": True,
-        "encoder": _encoder_name(cleaned),
+        "encoder": encoder,
         "finished": bool(summary),
         "options": options,
         "summary": summary,

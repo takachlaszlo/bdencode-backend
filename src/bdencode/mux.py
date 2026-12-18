@@ -128,11 +128,17 @@ def plan_common_zero_timeline(
     if lead > 0:
         origin -= _whole_ms(lead / MS) * MS
     expected_content = tuple(value - origin for value in starts)
-    offsets = tuple(
+    rounded = (
         _whole_ms((desired - p - sidecar_start) * Decimal(1000))
         for desired, p, sidecar_start in zip(
             expected_content[1:], priming, sidecar_starts, strict=True
         )
+    )
+    # Rounding to whole ms can put a first packet up to 0.5 ms below zero,
+    # where mkvmerge drops it; one millisecond later keeps it.
+    offsets = tuple(
+        offset + 1 if sidecar_start + offset / Decimal(1000) < 0 else offset
+        for offset, sidecar_start in zip(rounded, sidecar_starts, strict=True)
     )
     expected = (
         expected_content[0],
