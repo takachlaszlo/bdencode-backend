@@ -25,7 +25,7 @@ def filter_option_value(value: str | PathLike[str]) -> str:
     """
 
     # FFmpeg takes forward slashes on Windows too; a backslash would need escaping.
-    text = PurePath(value).as_posix() if isinstance(value, PurePath) else str(value)
+    text = value.as_posix() if isinstance(value, PurePath) else str(value)
     if not any(char in _OPTION_SPECIAL or char in _GRAPH_SPECIAL for char in text):
         # Nothing to protect: keep ordinary paths readable in logs and argv.
         return text
