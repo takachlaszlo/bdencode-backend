@@ -356,6 +356,17 @@ def test_a_missing_bdj_jar_is_the_same_harmless_runtime_gap() -> None:
     assert not diagnostic.requires_review
 
 
+def test_find_stream_info_codec_probe_is_advisory() -> None:
+    (diagnostic,) = classify_media_diagnostics(
+        "[mpegts @ 0x55f793dd9b80] Failed to open codec in avformat_find_stream_info\n",
+        context="source",
+    )
+
+    assert diagnostic.code == "stream_info_codec_probe_skipped"
+    assert diagnostic.severity is DiagnosticSeverity.WARNING
+    assert not diagnostic.requires_review
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs setsid and process groups")
 def test_capture_timeout_does_not_hang_on_a_detached_grandchild(tmp_path: Path) -> None:
     import os
