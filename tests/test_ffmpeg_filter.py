@@ -92,3 +92,20 @@ def test_ffmpeg_writes_the_stats_file_under_its_exact_name(tmp_path: Path) -> No
         assert completed.returncode == 0, completed.stderr[-400:]
         assert target.is_file()
     assert sorted(item.name for item in tmp_path.iterdir()) == sorted(names)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/home/encode/jobs/7/x.ssim.log", "C:/Users/x/AppData/Local/Temp/a b/x.ssim.log", "/j/a'b, c:d [e];f.log"],
+)
+def test_the_value_reads_back_unchanged(path: str) -> None:
+    from bdencode.ffmpeg_filter import parse_filter_option_value
+
+    assert parse_filter_option_value(filter_option_value(path)) == path
+
+
+def test_a_windows_path_uses_forward_slashes() -> None:
+    from pathlib import PureWindowsPath
+
+    value = filter_option_value(PureWindowsPath(r"C:\Temp\x.ssim.log"))
+    assert "\\\\" not in value and "C\\:/Temp/x.ssim.log" in value

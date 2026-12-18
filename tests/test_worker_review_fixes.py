@@ -353,8 +353,10 @@ def test_sample_metric_stats_paths_are_quoted_for_the_filter_graph(tmp_path) -> 
     )[0]
     graph = command[command.index("-filter_complex") + 1]
     assert f"ssim=stats_file={filter_option_value(odd)}[ssimout]" in graph
-    # An ordinary path stays readable.
-    assert f"psnr=stats_file={plain}[psnrout]" in graph
+    assert f"psnr=stats_file={filter_option_value(plain)}[psnrout]" in graph
+    if os.name == "posix":
+        # An ordinary path stays readable (a Windows drive letter's colon needs quoting).
+        assert f"psnr=stats_file={plain}[psnrout]" in graph
 
 
 def test_the_encode_gets_the_scripts_output_frame_rate() -> None:

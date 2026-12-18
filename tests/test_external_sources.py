@@ -407,7 +407,7 @@ def test_image_member_names_are_whole_and_cannot_read_as_switches() -> None:
         "video_ts/vts_01_6.vob",
     ]
     command = source.image_extract_command(Path("-d.iso"), ["My Disc/VIDEO_TS/VTS_01_1.VOB"], Path("/w/dvd"))
-    assert command == ["7z", "e", "-y", "-o/w/dvd", "-spd", "--", "-d.iso", "My Disc/VIDEO_TS/VTS_01_1.VOB"]
+    assert command == ["7z", "e", "-y", f"-o{Path('/w/dvd')}", "-spd", "--", "-d.iso", "My Disc/VIDEO_TS/VTS_01_1.VOB"]
     assert source.image_list_command(Path("-d.iso")) == ["7z", "l", "-slt", "-ba", "--", "-d.iso"]
 
 

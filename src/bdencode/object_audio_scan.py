@@ -65,7 +65,12 @@ def _clip_path(disc_root: Path, clip: str) -> Path:
     stream = disc_root / "BDMV" / "STREAM"
     lower = stream / f"{clip}.m2ts"
     upper = stream / f"{clip}.M2TS"
-    return upper if not lower.is_file() and upper.is_file() else lower
+    # The name as it is on disk: a case-insensitive file system finds either.
+    try:
+        names = {item.name for item in stream.iterdir()}
+    except OSError:
+        return lower
+    return upper if lower.name not in names and upper.name in names else lower
 
 
 def detect_object_audio(
