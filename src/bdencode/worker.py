@@ -279,6 +279,7 @@ from .qc.video import (
     parse_ffprobe_frame_origin,
     MAXIMUM_MEAN_PLANE_BIAS,
     parse_ffmpeg_metric_stats,
+    align_shifted_source_frames_to_encoded,
     parse_sampled_ffprobe_frames,
     plane_bias,
     parse_vspipe_info,
@@ -10238,16 +10239,88 @@ class PipelineWorker:
             )
             self._run_independent(paths, [probe_encoded_frames, probe_source_frames])
             encoded = parse_encoded_sample()
+            join_report = self._clip_join_report(paths)
+            clip_join_seconds = (
+                [
+                    Decimal(str(moment))
+                    for moment in join_report.get("joins") or []
+                    if isinstance(moment, (int, float)) and not isinstance(moment, bool)
+                ]
+                if join_report is not None
+                else []
+            )
             try:
                 source_frames = parse_sampled_ffprobe_frames(
                     source_probe.read_text(encoding="utf-8"),
                     reference_info,
                     pts_origin=source_pts_origin,
+                    clip_join_seconds=clip_join_seconds,
                 )
             except FrameSelectionError as exc:
                 raise ReviewRequired(
                     f"source comparison sample is invalid: {exc}"
                 ) from exc
+            if clip_join_seconds:
+                source_frames, index_delta = align_shifted_source_frames_to_encoded(
+                    source_frames,
+                    encoded,
+                    reference_info,
+                    pts_origin=source_pts_origin,
+                    first_join_seconds=min(clip_join_seconds),
+                )
+                max_shift = max(
+                    (
+                        abs(
+                            item.container_pts_seconds
+                            - (source_pts_origin + item.pts_seconds)
+                        )
+                        for item in source_frames
+                        if item.container_pts_seconds is not None
+                    ),
+                    default=Decimal(0),
+                )
+                if max_shift > Decimal("0.001"):
+                    self.database.add_event(
+                        EventCreate(
+                            job_id=job.id,
+                            kind="worker.comparison-source-shift",
+                            message=(
+                                "source comparison samples shifted by "
+                                f"{max_shift:.6f}s after verified clip joins; "
+                                "aligned to the CFR VapourSynth timeline"
+                            ),
+                            payload={
+                                "max_shift_seconds": str(max_shift),
+                                "index_delta": index_delta,
+                                "clip_join_seconds": [
+                                    str(moment) for moment in clip_join_seconds
+                                ],
+                            },
+                        )
+                    )
+            if (
+                require_source_type_match
+                and any(item.pict_type == "B" for item in encoded)
+                and all(item.pict_type != "B" for item in source_frames)
+            ):
+                require_source_type_match = False
+                self.database.add_event(
+                    EventCreate(
+                        job_id=job.id,
+                        kind="worker.comparison-source-no-bframes",
+                        message=(
+                            "source comparison samples contain no B-frames; "
+                            "matching frames by index and PTS without requiring "
+                            "source/encode picture-type equality"
+                        ),
+                        payload={
+                            "source_sample_count": len(source_frames),
+                            "encoded_b_frames": sum(
+                                1 for item in encoded if item.pict_type == "B"
+                            ),
+                        },
+                    )
+                )
             source_by_index = {item.presentation_index: item for item in source_frames}
             reference = source_frames
         else:

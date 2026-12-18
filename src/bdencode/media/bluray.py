@@ -547,7 +547,7 @@ class BluRayScanner:
                 "Skipped playlist(s) with invalid clip timestamps: "
                 + ", ".join(sorted(skipped))
             )
-        else:
+        if not playlists:
             fallback = self._fallback_largest_clip(root)
             if fallback:
                 playlists.append(fallback)
