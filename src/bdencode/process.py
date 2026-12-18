@@ -252,6 +252,15 @@ _DIAGNOSTIC_RULES: tuple[
         re.compile(r"(?i)BD-J check:\s*Failed to load (?:JVM library|libbluray\.jar)"),
     ),
     (
+        "stream_info_codec_probe_skipped",
+        DiagnosticCategory.ENVIRONMENT,
+        DiagnosticSeverity.WARNING,
+        # FFmpeg logs this during avformat_find_stream_info on Blu-ray M2TS
+        # streams (such as PGS subtitles) whose decoder is not opened during
+        # header probing; subsequent remux and full decode verify actual streams.
+        re.compile(r"(?i)Failed to open codec in avformat_find_stream_info"),
+    ),
+    (
         "output_timestamp_corrected",
         DiagnosticCategory.TIMESTAMP,
         DiagnosticSeverity.WARNING,
@@ -362,6 +371,7 @@ def classify_media_diagnostics(
         # result, so in the source logs a jump is a recorded warning.
         known_source_advisory = context == "source" and code in {
             "bdj_runtime_unavailable",
+            "stream_info_codec_probe_skipped",
             "output_timestamp_corrected",
             "timestamp_discontinuity",
         }
