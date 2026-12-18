@@ -2076,6 +2076,76 @@ def _number_or_none(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+_UNKNOWN_STREAM_RE = re.compile(
+    r"^\s*Stream #0:(\d+)(?:\[[^\]]+\])?:\s*Unknown:\s*none\b"
+)
+_MAPPED_STREAM_RE = re.compile(r"^\s*Stream #0:(\d+)\s*->\s*#")
+_PACKET_CORRUPT_STREAM_RE = re.compile(
+    r"^(\[mpegts @ 0x[0-9a-fA-F]+\])\s*Packet corrupt \(stream = (\d+),"
+)
+_PROBED_STREAM_FAILED_RE = re.compile(
+    r"^\[mpegts @ 0x[0-9a-fA-F]+\]\s*probed stream (\d+) failed\s*$"
+)
+_PES_MISMATCH_RE = re.compile(
+    r"^(\[mpegts @ 0x[0-9a-fA-F]+\])\s*PES packet size mismatch\s*$"
+)
+
+
+def _strip_unmapped_unknown_stream_lines(text: str) -> str:
+    """Drop ffmpeg probe noise belonging only to an unmapped ``Unknown: none`` stream.
+
+    Some UHD Blu-ray playlists carry a dummy MPEG-TS stream (typically PID
+    ``0x1fff``) that ffmpeg reports as ``Unknown: none`` and never maps into
+    the Matroska reference.  Its probe failures (``PES packet size mismatch``,
+    ``Packet corrupt (stream = N, ...)``, ``probed stream N failed``) do not
+    indicate damage to video, audio, or subtitles.  Messages for any other
+    stream, or for a mapped stream, are preserved verbatim.
+    """
+
+    lines = text.splitlines(keepends=True)
+    unknown = {
+        match.group(1)
+        for line in lines
+        if (match := _UNKNOWN_STREAM_RE.match(line)) is not None
+    }
+    if not unknown:
+        return text
+    mapped = {
+        match.group(1)
+        for line in lines
+        if (match := _MAPPED_STREAM_RE.match(line)) is not None
+    }
+    ignored = unknown - mapped
+    if not ignored:
+        return text
+
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        corrupt = _PACKET_CORRUPT_STREAM_RE.match(line)
+        if corrupt is not None and corrupt.group(2) in ignored:
+            index += 1
+            continue
+        probed = _PROBED_STREAM_FAILED_RE.match(line)
+        if probed is not None and probed.group(1) in ignored:
+            index += 1
+            continue
+        pes = _PES_MISMATCH_RE.match(line)
+        if pes is not None and index + 1 < len(lines):
+            next_corrupt = _PACKET_CORRUPT_STREAM_RE.match(lines[index + 1])
+            if (
+                next_corrupt is not None
+                and next_corrupt.group(1) == pes.group(1)
+                and next_corrupt.group(2) in ignored
+            ):
+                index += 2
+                continue
+        kept.append(line)
+        index += 1
+    return "".join(kept)
+
+
 def _clip_join_moments(report: Mapping[str, Any]) -> list[float]:
     """The join times of a verified ``clip-joins.json``, and the title end
     when the strict decode there was clean too."""
@@ -5718,6 +5788,7 @@ class PipelineWorker:
         text = log_path.read_text(encoding="utf-8", errors="replace")
         if not log_path.name.startswith("reference-remux"):
             return text
+        text = _strip_unmapped_unknown_stream_lines(text)
         report = self._clip_join_report(paths)
         if report is None:
             return text
