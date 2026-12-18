@@ -40,6 +40,9 @@ def _round(value: float | None, digits: int = 3) -> float | None:
     return None if value is None else round(value, digits)
 
 
+_STATE_CHANGE_KINDS = frozenset({"job.state", "job.retry", "job.restart"})
+
+
 def encode_seconds(events: Sequence[Event]) -> float | None:
     """Wall time spent in ``ENCODING``, excluding operator pauses.
 
@@ -59,7 +62,9 @@ def encode_seconds(events: Sequence[Event]) -> float | None:
         elif event.kind == "job.control.resumed" and paused_at is not None:
             pauses.append((paused_at, event.created_at))
             paused_at = None
-        if event.kind != "job.state" or event.state_to is None:
+        # A retry/restart moves the state too (FAILED -> ENCODING) without a
+        # ``job.state`` event; skipping it lost the second encode interval.
+        if event.kind not in _STATE_CHANGE_KINDS or event.state_to is None:
             continue
         if entered is not None:
             intervals.append((entered, event.created_at))

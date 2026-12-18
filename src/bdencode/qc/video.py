@@ -10,6 +10,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, Sequence
 
+from bdencode.ffmpeg_filter import filter_option_value
+
 
 FRAME_TYPES = ("I", "P", "B")
 MIN_STRONG_COMPARISON_PAIRS = 20
@@ -1085,14 +1087,14 @@ def annotate_comparison_png_command(
     if input_path == output_path:
         raise ValueError("annotated PNG output must differ from its input")
 
-    font = _escape_filter_path(font_file)
+    font = filter_option_value(font_file)
     type_text = (
         f"MATCHED TO {pict_type}-FRAME" if matched_to_type else f"{pict_type}-FRAME"
     )
     text = f"{image_role} | 0-BASED INDEX {presentation_index:09d} | {type_text}"
     filters = (
         "pad=iw:ih+max(40\\,ih/16):0:max(40\\,ih/16):color=black,"
-        f"drawtext=fontfile='{font}':text='{text}':expansion=none:"
+        f"drawtext=fontfile={font}:text='{text}':expansion=none:"
         "fontcolor=white:fontsize=max(10\\,min(h/34\\,w/44)):"
         "x=max(10\\,w/80):y=(max(40\\,h/17)-text_h)/2,"
         "format=rgb48be"
@@ -1149,9 +1151,9 @@ def metric_command(
         f"[1:v]settb=AVTB,setpts=PTS-STARTPTS{active_filter}[enc];"
     )
     if include_vmaf:
-        filters += f"[enc][ref]libvmaf=log_fmt=json:log_path={_escape_filter_path(output_json)}"
+        filters += f"[enc][ref]libvmaf=log_fmt=json:log_path={filter_option_value(output_json)}"
     else:
-        stats = _escape_filter_path(output_json.with_suffix(".ssim.log"))
+        stats = filter_option_value(output_json.with_suffix(".ssim.log"))
         filters += f"[enc][ref]ssim=stats_file={stats};[enc][ref]psnr"
     return [
         ffmpeg,
@@ -1259,8 +1261,8 @@ def native_yuv_metric_command(
         crop.validate_subsampled()
     active_filter = f",{crop.ffmpeg_filter()}" if crop and crop.applied else ""
     format_filter = f",format={pixel_format}" if pixel_format else ""
-    ssim_stats = _escape_filter_path(ssim_output)
-    psnr_stats = _escape_filter_path(psnr_output)
+    ssim_stats = filter_option_value(ssim_output)
+    psnr_stats = filter_option_value(psnr_output)
     filters = (
         f"[0:v]settb=AVTB,setpts=PTS-STARTPTS{active_filter}{format_filter},"
         "split=2[ref_ssim][ref_psnr];"
@@ -1464,10 +1466,6 @@ def standalone_vmaf_command(
         ("--threads", str(threads), "--output", str(output_json), "--json")
     )
     return command
-
-
-def _escape_filter_path(path: Path) -> str:
-    return str(path).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
 
 
 def comparison_manifest(pairs: Iterable[FramePair]) -> dict[str, Any]:

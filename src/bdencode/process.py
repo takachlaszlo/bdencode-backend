@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -28,6 +29,8 @@ SECRET_MARKERS = (
     "secret",
     "userhash",
     "credential",
+    "passkey",
+    "cookie",
 )
 LOG = logging.getLogger(__name__)
 _AUDIT_LOCK = threading.Lock()
@@ -131,6 +134,12 @@ def _secret_key_length(item: str) -> int | None:
         # scheme only.
         return len(key)
     if not any(marker in key.lower() for marker in SECRET_MARKERS):
+        # ``--header=Authorization: Bearer x``: a harmless option name whose
+        # value opens with a secret key hides the whole value.
+        if item.startswith("-") and "=" in item:
+            name, _, value = item.partition("=")
+            if _secret_key_length(value) is not None:
+                return len(name)
         return None
     return len(key)
 
@@ -607,12 +616,12 @@ class CommandRunner:
             while True:
                 if self._interruption_requested():
                     self._terminate_process(process)
-                    stdout, stderr = process.communicate()
+                    stdout, stderr = self._drain_killed(process)
                     raise ProcessInterrupted()
                 remaining = timeout - (time.monotonic() - started)
                 if remaining <= 0:
                     self._terminate_process(process)
-                    stdout, stderr = process.communicate()
+                    stdout, stderr = self._drain_killed(process)
                     raise subprocess.TimeoutExpired(
                         command, timeout, output=stdout, stderr=stderr
                     )
@@ -636,6 +645,27 @@ class CommandRunner:
                 stderr=stderr,
             )
         return completed
+
+    @staticmethod
+    def _drain_killed(process: subprocess.Popen[str]) -> tuple[str, str]:
+        """Collect a killed process's output without waiting on its pipes forever.
+
+        A detached grandchild outside the killed group can keep the pipes open;
+        an unbounded ``communicate()`` would then hang the caller.
+        """
+
+        try:
+            return process.communicate(timeout=5)
+        except subprocess.TimeoutExpired as exc:
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        pipe.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=5)
+            output = exc.output if isinstance(exc.output, str) else ""
+            error = exc.stderr if isinstance(exc.stderr, str) else ""
+            return output, error
 
     def _audit(self, result: ProcessResult) -> None:
         if self.audit_path is None:

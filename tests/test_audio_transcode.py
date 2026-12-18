@@ -333,8 +333,15 @@ def test_flac_preserves_reviewed_source_bit_depth(
 
 
 def test_flac_does_not_guess_an_unsupported_pcm_depth() -> None:
-    with pytest.raises(ValueError, match="confirmed as 16 or 24"):
-        flac_sample_format(20)
+    with pytest.raises(ValueError, match="confirmed as 16, 20 or 24"):
+        flac_sample_format(18)
+
+
+def test_flac_keeps_a_20_bit_source_in_s32() -> None:
+    # 20-bit LPCM / DTS-HD MA must be selectable for FLAC, like 24-bit.
+    assert flac_sample_format(20) == "s32"
+    assert flac_sample_format(24) == "s32"
+    assert flac_sample_format(16) == "s16"
 
 
 def test_lossy_qc_rejects_wrong_bitrate_and_lossless_qc_still_requires_pcm() -> None:

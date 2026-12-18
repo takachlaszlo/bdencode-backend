@@ -72,6 +72,8 @@ SYSTEM_TARGETS = (
     Path("/usr/local/libexec/bdencode-daily-update"),
     Path("/usr/local/libexec/bdencode-release-update"),
     Path("/etc/nginx/apps/bdencode.conf"),
+    # The loopback page of a server without Swizzin, also rewritten by install.sh.
+    Path("/etc/nginx/conf.d/bdencode-local.conf"),
     Path("/var/www/bdencode/current"),
 )
 

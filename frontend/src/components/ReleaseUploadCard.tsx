@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { DupeMatch, ReleasePreparation, UploadFields, UploadPlan } from "../api/types";
 import { t } from "../i18n";
+import { isHttpUrl } from "../utils";
 import { Badge, Button, Card, LoadingPanel, Modal, Notice } from "./ui";
 
 function errorText(error: unknown): string {
@@ -278,7 +279,7 @@ export function ReleaseUploadCard({ preparation }: { preparation: ReleasePrepara
           <ul>
             {matches.slice(0, 20).map((item) => (
               <li key={`${item.url}-${item.name}`}>
-                {item.url ? <a href={item.url} target="_blank" rel="noreferrer">{item.name}</a> : item.name}
+                {isHttpUrl(item.url) ? <a href={item.url} target="_blank" rel="noreferrer">{item.name}</a> : item.name}
                 {item.exact && <> <Badge tone="danger">{t("azonos név", "same name")}</Badge></>}
                 {item.trumpable && <> <Badge tone="warning">trumpable</Badge></>}
                 {unclear && item.exact && item.url && (
@@ -306,7 +307,7 @@ export function ReleaseUploadCard({ preparation }: { preparation: ReleasePrepara
 
       {published && (
         <Notice tone="success" title={t("Feltöltve", "Uploaded")}>
-          {link ? <a href={link} target="_blank" rel="noreferrer">{link}</a> : t("A tracker elfogadta.", "The tracker accepted it.")}
+          {isHttpUrl(link) ? <a href={link} target="_blank" rel="noreferrer">{link}</a> : link ? link : t("A tracker elfogadta.", "The tracker accepted it.")}
           {seedOutcome === "SEEDING" && <p>{t("A qBittorrent seedeli.", "qBittorrent seeds it.")}</p>}
         </Notice>
       )}

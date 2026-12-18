@@ -6,6 +6,8 @@ Ez a BDEncode teljes, részletes kézikönyve: minden beállítás, állapot, bi
 > A BDEncode fejlesztés alatt áll. Első használatkor érdemes egy rövidebb vagy kevésbé fontos lemezzel próbát végezni, és az elkészült MKV-t lejátszással is ellenőrizni.
 
 > [!NOTE]
+> A **4.0**-tól (Accofil BDEncode) a beépített `aither` és `ncore` profilhoz a program torrentet készít, dupe checket futtat, feltölt és qBittorrentben seedel; minden lépést te indítasz, kódolás után semmi nem megy fel magától. Részletek: [4.0 kiadási jegyzet](RELEASE_4_0.md), illetve az 5.3. és 5.4. pont. A későbbi 4.x változások a `docs/RELEASE_4_*.md` jegyzetekben vannak.
+>
 > A **3.0** trackerkompatibilitási kiadás. Egy munka az Aither vagy az nCore (és a magyar release-szabvány) szabályai szerint készülhet. A sávterv, a kiadásnév, a kötelező kódolóbeállítások, a tracker-BBCode és az nCore-minta automatikus. Új a magyar nyelvű kódolási súgó és az Aither-presetek. Részletek: [3.0 kiadási jegyzet](RELEASE_3_0.md), illetve a 7.3.1. pont.
 >
 > A 2.3 a minőségkapu (színeltolódás-mérés) és a kiadási folyamat finomítása, a [2.3 kiadási jegyzet](RELEASE_2_3.md) szerint. A 2.2 automatikus VMAF-alapú CRF-keresést, zaj- és szemcseprofilokat, változó képarány-kezelést, opcionális HDR10+/Dolby Vision megtartást, beépített lejátszót, statisztikát, adatbázis-mentést, valamint napi kiadáskeresést és felügyelet nélküli frissítést vezet be. Frissítés előtt olvasd el a [BDEncode 2.2 kiadási jegyzetet](RELEASE_2_2.md) és a [2.2.1 biztonsági finomítás](RELEASE_2_2_1.md) jegyzetét. A [2.1](RELEASE_2_1.md) és a [2.0](RELEASE_2_0.md) kiadási jegyzet történeti dokumentumként továbbra is elérhető.
@@ -426,9 +428,9 @@ Az AI-tanácsadó saját API-kulccsal működik, OpenAI- vagy Claude-modellel (A
 Hogyan jut a kulcs a szerverre: az API a kulcsot egyszeri kérésként a saját, csak memóriában létező futási mappájába írja (`/run/bdencode-api`). Ezt a `bdencode-credentials.path` egység figyeli, és elindít egy root segédprogramot (`/usr/local/libexec/bdencode-credentials`). A segédprogram:
 
 - azonnal törli a kérést;
-- csak a két AI-kulcsot fogadja el;
+- csak a weboldalról kezelhető, fix nevű credentialöket fogadja el: a két AI-kulcsot (`openai-api-key`, `anthropic-api-key`), a tracker- és seedbeállításokat (`tracker-aither-api-token`, `tracker-ncore-cookies`, `qbittorrent-password`) és a képtárhely-kulcsokat (`imgbb-api-key`, `freeimage-api-key`, `catbox-userhash`), mindet a saját formai szabálya szerint;
 - a kulcsot `systemd-creds encrypt`-tel, a standard bemenetén titkosítja, parancssorba sosem kerül;
-- a telepítővel azonos módon köti be az API credentialjeit, majd újraindítja az API-t.
+- a telepítővel azonos módon köti be a credentialt a megfelelő szolgáltatáshoz (a képtárhely-kulcsokat a workerhez, a többit az API-hoz), majd az API-credentialnél újraindítja az API-t.
 
 Az eredményt, kulcs nélkül, a `/var/lib/bdencode/credentials/status.json` rögzíti.
 
@@ -465,12 +467,14 @@ Adatvédelem és működés:
 
 3.0.1-től két release-profil beépített, ezeket nem kell beállítani:
 
-| Profil | Képek a csomagban | Dupe check |
+| Profil | Képek a csomagban | Dupe check, feltöltés, seed (4.0-tól) |
 |---|---|---|
-| `aither` (Aither) | 3–9 | nincs |
-| `ncore` (nCore) | pontosan 3 | nincs |
+| `aither` (Aither) | 3–9 | van; Aither API-kulccsal |
+| `ncore` (nCore) | pontosan 3 | van; nCore `cookies.txt`-vel |
 
-Saját profilt, illetve dupe checket a profilfájlban állíthatsz be. A telepítő ezt üresen hozza létre, root által kezelt fájlként. Egy azonos azonosítójú (`aither` vagy `ncore`) bejegyzés a beépített profil helyére lép, például ha dupe-check címet adsz hozzá. Az aktív fájl helye:
+A beépített profilok belépési adatait (Aither API-kulcs, nCore cookie-k, qBittorrent címe, felhasználója és jelszava) nem a profilfájlban, hanem a **Rendszer → Trackerek és seedelés** panelen adod meg; a titkok az 5.2.1. pontban leírt credentials segédprogramon át titkosított systemd credentialként kerülnek a szerverre. Üres qBittorrent-címnél a seedelés kézi.
+
+Saját profilt, illetve profilendpointos dupe checket a profilfájlban állíthatsz be. A telepítő ezt üresen hozza létre, root által kezelt fájlként. Egy azonos azonosítójú (`aither` vagy `ncore`) bejegyzés a beépített profil helyére lép, például ha dupe-check címet adsz hozzá. Az aktív fájl helye:
 
 ```text
 /etc/bdencode/release-profiles.json
@@ -482,7 +486,7 @@ Kiindulási mintának a repository [release-profiles.example.json](../config/rel
 - a release-csomag képszám-korlátai (`screenshot_minimum`, `screenshot_maximum`);
 - opcionálisan fix, credential nélküli HTTPS dupe-check endpoint, külön host-allowlisttel.
 
-4.0-tól az Accofil BDEncode a beépített `aither` és `ncore` profilhoz torrentet készít, feltölt és qBittorrentben seedel, minden lépést a kezelő indít; lásd [RELEASE_4_0.md](RELEASE_4_0.md). Más trackerprofil továbbra is csak csomagot és dupe checket kap. A torrent `source` token, az announce URL-ek, a darabméret-korlátok, a `publish_endpoint` és a `qbittorrent` szakasz ezért elhagyható. Egy régebbi profilfájl ezekkel együtt is betöltődik, de a rendszer nem használja őket. Ha a régi fájlban passkeyes announce URL maradt, nyugodtan töröld belőle.
+4.0-tól az Accofil BDEncode a beépített `aither` és `ncore` profilhoz torrentet készít, feltölt és qBittorrentben seedel, minden lépést a kezelő indít; lásd [RELEASE_4_0.md](RELEASE_4_0.md). Más trackerprofil továbbra is csak csomagot és dupe checket kap. A beépített profilok torrentje a program saját, beépített announce URL-jével és forrás-címkéjével készül, a qBittorrent pedig a Rendszer lap beállításait használja. A profilfájl torrent `source` tokenje, announce URL-jei, darabméret-korlátjai, `publish_endpoint` mezője és `qbittorrent` szakasza ezért elhagyható. Egy régebbi profilfájl ezekkel együtt is betöltődik, de a rendszer nem használja őket. Ha a régi fájlban passkeyes announce URL maradt, nyugodtan töröld belőle.
 
 API-token soha ne kerüljön a JSON-ba. A dupe-check API hitelesítési titka a 5.2. pontban bemutatott `systemd-creds` eljárással készüljön.
 
@@ -504,9 +508,9 @@ A művelet csak sikeresen befejezett, tulajdonosi rekorddal és SHA-256 hashsel 
 Release.Name/Release.Name.mkv
 ```
 
-A comparisonból csak ellenőrzött, encode-oldali képek kerülnek a csomagba. A MediaInfo, az NFO, a BBCode-leírás, a checksumok és a képek az alkalmazás privát `release-kits/<preparation-id>/` területén maradnak; nem kerülnek a publikus completed mappába. 3.0-tól a csomag nem tartalmaz torrentet és feltöltési kérést (manifest schema 2). A korábban készült csomagok érintetlenül maradnak, továbbra is ellenőrizhetők és törölhetők; a bennük lévő régi torrent az announce URL miatt titkos adat maradhat.
+A comparisonból csak ellenőrzött, encode-oldali képek kerülnek a csomagba. A MediaInfo, az NFO, a BBCode-leírás, a checksumok és a képek az alkalmazás privát `release-kits/<preparation-id>/` területén maradnak; nem kerülnek a publikus completed mappába. 3.0-tól a csomag nem tartalmaz torrentet és feltöltési kérést (manifest schema 2). A 4.0-tól készülő torrent nem a csomagba, hanem a `seeding` adatmappába kerül, az MKV hardlinkje mellé; a tracker saját torrentje (benne a passkey) ott `0600` jogú fájl. A korábban készült csomagok érintetlenül maradnak, továbbra is ellenőrizhetők és törölhetők; a bennük lévő régi torrent az announce URL miatt titkos adat maradhat.
 
-A dupe check közvetlenül a távoli kérés előtt újraellenőrzi a trackerprofil digestjét, valamint a completed payload tulajdonosi rekordját, útvonalát, méretét és hashét. Ha a kimenetele bizonytalan (`UNKNOWN`), a rendszer nem próbálkozik automatikusan újra: előbb a trackeren kézzel ellenőrizd. A torrentet a kész MKV-ból a tracker szabályai szerint te készíted el, és te töltöd fel.
+A dupe check közvetlenül a távoli kérés előtt újraellenőrzi a trackerprofil digestjét, valamint a completed payload tulajdonosi rekordját, útvonalát, méretét és hashét. Ha a kimenetele bizonytalan (`UNKNOWN`), a rendszer nem próbálkozik automatikusan újra: előbb a trackeren kézzel ellenőrizd. A beépített `aither` és `ncore` profilnál a torrentet, a dupe checket, a feltöltést és a seedet a release lap **Feltöltés** kártyáján, lépésenként te indítod; a feltöltés csak a kiadás nevének megerősítése után megy ki, és bizonytalan válasz után sem ismétlődik meg magától (lásd [RELEASE_4_0.md](RELEASE_4_0.md)). Más profilnál a torrentet a kész MKV-ból a tracker szabályai szerint te készíted el, és te töltöd fel.
 
 ## 6. A telepítés ellenőrzése
 
@@ -647,7 +651,7 @@ A sávlépés tetején választható, melyik oldal szabályai szerint készülj�
 |---|---|---|
 | Hangnyelvek | magyar, eredeti, angol, német; más kimarad | eredeti és angol; más kimarad |
 | Sorrend, alapértelmezett | magyar elöl és alapértelmezett, utána eredeti, angol, kommentár | eredeti elöl, utána angol, kommentár |
-| 1080p hang | TrueHD/DTS-HD MA → E-AC3 5.1, 1024 kbps (7.1 → 5.1, mert FFmpeg-gel 7.1-es E-AC3 nem készíthető) | változatlan |
+| 1080p hang | TrueHD/DTS-HD MA → E-AC3 5.1, 1024 kbps (7.1 → 5.1, mert FFmpeg-gel 7.1-es E-AC3 nem készíthető) | élőszereplős (nem anime) 1080p encode-on (4.0-tól): veszteségmentes többcsatornás hang → E-AC3 5.1, 1024 kbps; legfeljebb 2.0-s veszteségmentes hang → 16 bites FLAC |
 | Kompatibilitási sáv | DTS, TrueHD és DTS-HD mellé DD@640 | TrueHD mellé DD vagy DD+ |
 | Felirat | forced csak szinkronnal rendelkező nyelven; sorrend: magyar forced, magyar, magyar SDH, eredeti… | angol hang nélkül angol felirat kell |
 
@@ -925,9 +929,9 @@ A panel kétmásodpercenként frissül, értesítést nem küld. Az **Áttekint�
 
 A job tárhelynézete külön mutatja a privát munkaterületet és a publikus completed release-t. A **Takarítás** csak `COMPLETED` jobon, `temporary` scope-pal használható: a nagy ideiglenes `work` tartalmat karanténon keresztül törli, de az elkészült MKV-t és a publikus comparison bizonyítékokat megőrzi. A leválasztás szándéka és pontos célpontjai előbb SQLite maintenance journalba kerülnek; a fájlrendszer-mozgatás és a domain-adatbázis commit közötti processzhalál után az induláskori recovery determinisztikusan visszaállítja a nem commitolt, illetve végleg eltávolítja a commitolt karantént.
 
-A **Munka törlése** csak terminális (`COMPLETED`, `FAILED` vagy `CANCELLED`) jobnál engedélyezett. Eltávolítja a job adatbázis-bejegyzését, privát munkaterületét és olyan release-előkészítési kitjeit, amelyekhez nem tartozik külső kimenetel, de a completed release-t mindig megőrzi. Az `UNKNOWN` állapotú, valamint a 3.0 előtti `PUBLISHED`, sikeres/bizonytalan qBittorrent- vagy publication-receipttel rendelkező auditrekord nem törölhető egyszerű preparation- vagy jobtörléssel.
+A **Munka törlése** csak terminális (`COMPLETED`, `FAILED` vagy `CANCELLED`) jobnál engedélyezett. Eltávolítja a job adatbázis-bejegyzését, privát munkaterületét és olyan release-előkészítési kitjeit, amelyekhez nem tartozik külső kimenetel, de a completed release-t mindig megőrzi. Az `UNKNOWN` vagy `PUBLISHED` állapotú, valamint a sikeres/bizonytalan (nem `REJECTED`) qBittorrent- vagy publication-receipttel rendelkező auditrekord nem törölhető egyszerű preparation- vagy jobtörléssel.
 
-A publikus release törlése külön, erős megerősítést kérő művelet: a release nevének és az MKV SHA-256 hashének egyeznie kell, továbbá a kliensnek az összes preparation azonosítóját és aktuális verzióját tartalmazó pontos snapshotot is vissza kell küldenie. A backend ugyanabban az adatbázis-tranzakcióban újraellenőrzi ezt a halmazt, mielőtt a release-t és a kapcsolódó auditrekordokat leválasztja. `UNKNOWN` kimenetelnél, illetve 3.0 előtti seedelt vagy publikált rekordnál külön force jóváhagyás szükséges.
+A publikus release törlése külön, erős megerősítést kérő művelet: a release nevének és az MKV SHA-256 hashének egyeznie kell, továbbá a kliensnek az összes preparation azonosítóját és aktuális verzióját tartalmazó pontos snapshotot is vissza kell küldenie. A backend ugyanabban az adatbázis-tranzakcióban újraellenőrzi ezt a halmazt, mielőtt a release-t és a kapcsolódó auditrekordokat leválasztja. `UNKNOWN` kimenetelnél, illetve feltöltött (`PUBLISHED`) vagy seedelt rekordnál külön force jóváhagyás szükséges.
 
 > [!WARNING]
 > A job és a release törlése nem visszavonható. Egyik sem módosítja az eredeti Blu-ray forrást; a completed release-t kizárólag a külön **Release törlése** művelet távolíthatja el.
@@ -938,11 +942,11 @@ A publikus release törlése külön, erős megerősítést kérő művelet: a r
 
 1. **Validate** – újraellenőrzi az MKV tulajdonosi rekordját, útvonalát, méretét, hashét, a profil digestjét és a comparison képeket.
 2. **Build** – elkészíti a hash-manifesttel rögzített release-csomagot: NFO, BBCode-leírás, MediaInfo, ellenőrzött képek és checksumok. Trackerprofilos munkánál a csomag a tiszta, jelölés nélküli képernyőképeket használja, ha a profil képszámához elég van belőlük; különben a comparison encode-oldali képeit.
-3. **Dupe check** – a konfigurált tracker fix endpointján ellenőriz; `CLEAR` eredménynél az állapot „Dupe check: tiszta”.
+3. **Dupe check** – profilfájlban megadott profilnál a konfigurált tracker fix endpointján ellenőriz; `CLEAR` eredménynél az állapot „Dupe check: tiszta”.
 
-4.0-tól az Accofil BDEncode a beépített `aither` és `ncore` profilhoz torrentet készít, feltölt és qBittorrentben seedel, minden lépést a kezelő indít; lásd [RELEASE_4_0.md](RELEASE_4_0.md). Más trackerprofil továbbra is csak csomagot és dupe checket kap.
+4.0-tól az Accofil BDEncode a beépített `aither` és `ncore` profilhoz a csomag után a **Feltöltés** kártyán torrentet készít, a tracker saját keresőjével dupe checket futtat (csak kész torrent után), feltölt és qBittorrentben seedel, minden lépést a kezelő indít; lásd [RELEASE_4_0.md](RELEASE_4_0.md). Más trackerprofil továbbra is csak csomagot és dupe checket kap.
 
-A release-előkészítés saját tartós állapotgépet és verziót használ; böngészőfrissítés nem veszíti el a receipt-eket. Szolgáltatásindításkor a félbemaradt `PREPARING` művelet `FAILED` lesz és az árva build-staging kitakarítható, míg a félbemaradt dupe check (`SEEDING_CHECK`), illetve egy 3.0 előtti `SEEDING` vagy `PUBLISHING` művelet `UNKNOWN` állapotba kerül. A dupe checket a rendszer nem ismétli meg automatikusan. `NEEDS_REVIEW`, `FAILED` vagy különösen `UNKNOWN` esetén ne ismételd vakon: előbb ellenőrizd a tracker valós állapotát.
+A release-előkészítés saját tartós állapotgépet és verziót használ; böngészőfrissítés nem veszíti el a receipt-eket. Szolgáltatásindításkor a félbemaradt `PREPARING` művelet `FAILED` lesz és az árva build-staging kitakarítható, a félbemaradt torrentkészítés (`BUILDING_TORRENT`) `READY`-be tér vissza, míg a félbemaradt dupe check (`SEEDING_CHECK`), feltöltés (`PUBLISHING`) vagy seed (`SEEDING`) `UNKNOWN` állapotba kerül; a seed kivétel, ha a feltöltés már biztosan sikerült: akkor `PUBLISHED` marad, és a seed kézzel újraindítható. A dupe checket és a feltöltést a rendszer nem ismétli meg automatikusan. `NEEDS_REVIEW`, `FAILED` vagy különösen `UNKNOWN` esetén ne ismételd vakon: előbb ellenőrizd a tracker valós állapotát.
 
 ## 9. Naplók, elemzések és comparison
 
@@ -1289,14 +1293,14 @@ A `--data-root` és `--confirm-data-root` értékének pontosan egyeznie kell. E
 
 ### 12.5. Credentialök törlése
 
-A nyolc, telepítő által ismert fix titkosított credential törlése:
+A kilenc, telepítő által ismert fix titkosított credential törlése:
 
 ```bash
 cd ~/bdencode-backend
 bash install/uninstall.sh --purge-credentials
 ```
 
-A kapcsoló pontosan az `imgbb-api-key`, `catbox-userhash`, `freeimage-api-key`, `qbittorrent-username`, `qbittorrent-password`, `tracker-aither-api-token`, `openai-api-key` és `anthropic-api-key` credentialt törli. A két qBittorrent-credentialt a 3.0 már nem használja; a korábbi telepítésből megmaradtakat ez a kapcsoló is eltávolítja. Egyedi nevű trackercredentialt és az üzemeltető által kezelt `tracker-local.conf` drop-int szándékosan nem távolít el; ezeket szükség esetén külön, kézzel kell törölni.
+A kapcsoló pontosan az `imgbb-api-key`, `catbox-userhash`, `freeimage-api-key`, `qbittorrent-username`, `qbittorrent-password`, `tracker-aither-api-token`, `tracker-ncore-cookies`, `openai-api-key` és `anthropic-api-key` credentialt törli. A `qbittorrent-password` 4.0-tól ismét használatban van (a Rendszer lapon megadott qBittorrent-jelszó); a `qbittorrent-username` credentialt a program nem olvassa (a felhasználónév a Rendszer lap beállítása), de egy régebbi telepítésből megmaradtat ez a kapcsoló is eltávolítja. Egyedi nevű trackercredentialt és az üzemeltető által kezelt `tracker-local.conf` drop-int szándékosan nem távolít el; ezeket szükség esetén külön, kézzel kell törölni.
 
 Alkalmazás, adatok és credentialök együttes eltávolításakor a kapcsolókat egy parancsban add meg.
 
@@ -1434,7 +1438,7 @@ A trackerprofilok külön, root által kezelt fájlban vannak:
 /etc/bdencode/release-profiles.json
 ```
 
-A fix dupe-check endpointot és a host-allowlistet itt, a hozzá tartozó API-titkot kizárólag titkosított systemd credentialként állítsd be. Egy 3.0 előtti profilfájlban maradt announce URL személyes passkeyt tartalmazhat: a rendszer már nem használja, ezért törölheted. A régi, torrentet is tartalmazó csomagokat továbbra is titokként kezeld. A részletes lépések az [5.3. fejezetben](#53-trackerprofil-beállítása) találhatók.
+A fix dupe-check endpointot és a host-allowlistet itt, a hozzá tartozó API-titkot kizárólag titkosított systemd credentialként állítsd be. Egy 3.0 előtti profilfájlban maradt announce URL személyes passkeyt tartalmazhat: a profilfájl announce URL-jét a rendszer nem használja (a beépített Aither- és nCore-torrent a program saját announce URL-jével készül), ezért törölheted. A régi, torrentet is tartalmazó csomagokat továbbra is titokként kezeld. A részletes lépések az [5.3. fejezetben](#53-trackerprofil-beállítása) találhatók.
 
 **Az előkészítés gyorsítása.** Három kulcs (környezeti változóval is: `BDENCODE_SOURCE_STAGING`, `BDENCODE_CROP_HWACCEL`, `BDENCODE_SOURCE_FILTER`):
 

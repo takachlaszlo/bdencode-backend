@@ -60,18 +60,29 @@ def stretch_filter(ratio: Fraction, pitch: str, source_rate: int) -> str | None:
     """
 
     parts: list[str] = []
+    played_rate = source_rate
     if ratio != 1:
         if pitch == PITCH_RESTORE:
             stretched = Fraction(source_rate) * ratio
-            if stretched.denominator != 1:
-                raise RenderError(f"no exact resampling for {ratio} at {source_rate} Hz")
-            parts.append(f"aresample={stretched.numerator}:resampler=soxr:precision=28")
-            parts.append(f"asetrate={source_rate}")
+            if stretched.denominator == 1:
+                resampled = stretched.numerator
+            else:
+                # source * ratio is not whole (23.976 -> 24/25, any ratio at
+                # 44.1 kHz): resample to a whole multiple of the ratio's
+                # numerator near 48 kHz and play it as the same multiple of the
+                # denominator.  resampled / played_rate is still exactly ratio.
+                multiple = max(1, round(Fraction(SAMPLE_RATE, ratio.denominator)))
+                resampled = multiple * ratio.numerator
+                played_rate = multiple * ratio.denominator
+                if not (8_000 <= resampled <= 384_000 and 8_000 <= played_rate <= 384_000):
+                    raise RenderError(f"no exact resampling for {ratio} at {source_rate} Hz")
+            parts.append(f"aresample={resampled}:resampler=soxr:precision=28")
+            parts.append(f"asetrate={played_rate}")
         elif pitch == PITCH_KEEP:
             parts.append(f"rubberband=tempo={float(1 / ratio):.10f}:pitchq=quality")
         else:
             raise RenderError(f"unknown pitch handling: {pitch}")
-    if source_rate != SAMPLE_RATE:
+    if played_rate != SAMPLE_RATE:
         parts.append(f"aresample={SAMPLE_RATE}:resampler=soxr:precision=28")
     return ",".join(parts) or None
 

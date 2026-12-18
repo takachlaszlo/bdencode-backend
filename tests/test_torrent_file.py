@@ -34,8 +34,10 @@ def test_broken_bencode_is_refused(broken: bytes) -> None:
 
 def test_the_piece_size_keeps_the_torrent_small() -> None:
     assert piece_exponent(1) == MIN_PIECE_EXPONENT
-    assert 1 << piece_exponent(80 * 1024**3) == 32 * 1024**2
-    assert piece_exponent(10 * 1024**5) == MAX_PIECE_EXPONENT
+    assert 1 << piece_exponent(40 * 1024**3) == 16 * 1024**2
+    # Never above 16 MiB, however big the release.
+    assert 1 << piece_exponent(80 * 1024**3) == 16 * 1024**2
+    assert piece_exponent(10 * 1024**5) == MAX_PIECE_EXPONENT == 24
 
 
 def test_a_single_file_torrent_is_private_and_hashes_every_piece(tmp_path: Path) -> None:

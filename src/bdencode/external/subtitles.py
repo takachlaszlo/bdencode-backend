@@ -109,7 +109,13 @@ def retime(
             dropped += 1
             continue
         first = touching[0]
-        last = touching[-1]
+        # The cue ends in the last span that follows on without a gap in the
+        # title: across an inserted scene it would stay on through all of it.
+        last = first
+        for span in touching[1:]:
+            if span[0] - span[2] != last[1] - last[2]:
+                break
+            last = span
         new_start = to_title(max(start, Fraction(first[0])), first[2])
         new_end = to_title(min(end, Fraction(last[1])), last[2])
         if start < first[0] or end > last[1] or len(touching) > 1:

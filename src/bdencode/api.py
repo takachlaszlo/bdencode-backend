@@ -55,6 +55,7 @@ from .tracker_settings import (
     SECRET_CREDENTIALS,
     TrackerSecret,
     TrackerSettings,
+    load_settings as load_tracker_settings,
     save_settings as save_tracker_settings,
     settings_path as tracker_settings_path,
     tracker_status,
@@ -2194,6 +2195,11 @@ def create_app(
             # Domain deletion and the COMMITTED journal phase are already
             # durable. Startup recovery can retry fail-closed finalization.
             pass
+        # The seeding hardlinks (tens of GB) and the torrents holding the
+        # passkey belong to the deleted preparations: remove them as the
+        # single-preparation delete does, also when the delete was forced.
+        for preparation in preparations:
+            service.publisher.discard(preparation)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @application.delete(f"{API_PREFIX}/jobs/{{job_id}}", response_model=Job)
@@ -2397,6 +2403,31 @@ def create_app(
     def update_tracker_settings(body: TrackerSettings) -> dict[str, Any]:
         if settings is None:
             raise ConfigurationError("the tracker settings need the service configuration")
+        current = tracker_status(settings.state_root)["qbittorrent"]
+        if body.qbittorrent_password is not None:
+            try:
+                value = validate_tracker_secret("qbittorrent", body.qbittorrent_password)
+            except ValueError as exc:
+                raise ConfigurationError(str(exc), code="tracker_secret_invalid") from exc
+            _tracker_secret_request("qbittorrent", "set", value)
+            body = body.model_copy(update={"qbittorrent_password_for": body.qbittorrent_url})
+        elif (
+            current["password_set"]
+            and current["url"]
+            # Both are scheme://host:port as validate_url gives them.
+            and current["url"].casefold() != body.qbittorrent_url.casefold()
+        ):
+            # The stored password belongs to the old host: never send it to a
+            # new one.  Submitted before saving, so if the helper is not there
+            # the address stays as it was; the binding below stops its use at
+            # once, before the helper has deleted it.
+            _tracker_secret_request("qbittorrent", "delete")
+            body = body.model_copy(update={"qbittorrent_password_for": current["url"]})
+        else:
+            stored = load_tracker_settings(tracker_settings_path(settings.state_root))
+            body = body.model_copy(
+                update={"qbittorrent_password_for": stored.qbittorrent_password_for}
+            )
         save_tracker_settings(tracker_settings_path(settings.state_root), body)
         return trackers_status()
 
@@ -2426,7 +2457,15 @@ def create_app(
             value = validate_tracker_secret(kind, body.value)
         except ValueError as exc:
             raise ConfigurationError(str(exc), code="tracker_secret_invalid") from exc
-        return _tracker_secret_request(kind, "set", value)
+        result = _tracker_secret_request(kind, "set", value)
+        if kind == "qbittorrent" and settings is not None:
+            # A new password is given for the address shown beside it.
+            path = tracker_settings_path(settings.state_root)
+            stored = load_tracker_settings(path)
+            save_tracker_settings(
+                path, stored.model_copy(update={"qbittorrent_password_for": stored.qbittorrent_url})
+            )
+        return result
 
     @application.delete(
         f"{API_PREFIX}/system/tracker-credentials/{{kind}}",

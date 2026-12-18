@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from bdencode.audio import audio_decode_input_args, audio_encode_args
 from bdencode.media.bluray import PlaylistSegment, bluray_analyze_args, clip_jump_args
-from bdencode.media.profiles import EncoderSettings
+from bdencode.media.profiles import EncoderSettings, parse_frame_rate
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +106,22 @@ def reference_remux_command(
     return command
 
 
+def _keyframe_time(seconds: float, frame_rate: str | int | float | Fraction | None) -> str:
+    """One ``-force_key_frames`` time, at or just below its frame's timestamp.
+
+    FFmpeg 7 forces the first frame whose timestamp is not below the given
+    time, so a millisecond value rounded up past the frame (1.043 for frame 25
+    at 1.042708 s, 23.976 fps) moves the IDR one frame late.  Snap to the
+    nearest frame and round its exact time down instead."""
+
+    if frame_rate is None:
+        return f"{seconds:.3f}"
+    rate = parse_frame_rate(frame_rate)
+    frame = math.floor(Fraction(str(seconds)) * rate + Fraction(1, 2))
+    milliseconds = math.floor(Fraction(frame) / rate * 1000)
+    return f"{milliseconds // 1000}.{milliseconds % 1000:03d}"
+
+
 def encode_pipeline_commands(
     script_path: Path,
     output_path: Path,
@@ -112,11 +130,13 @@ def encode_pipeline_commands(
     metadata: Mapping[str, Any] | None = None,
     extra_video_params: Mapping[str, str | int | float] | None = None,
     keyframe_seconds: Sequence[float] = (),
+    frame_rate: str | int | float | Fraction | None = None,
     vspipe: str = "vspipe",
     ffmpeg: str = "ffmpeg",
 ) -> list[list[str]]:
     """``keyframe_seconds``: force IDR frames there (chapter starts), so a
-    player jumping to a chapter lands on a clean picture."""
+    player jumping to a chapter lands on a clean picture.  ``frame_rate``
+    (the script's output rate) snaps each time onto its frame."""
 
     if settings.bframes < 1:
         raise ValueError("B-frames are mandatory because I/P/B comparison is required")
@@ -161,7 +181,9 @@ def encode_pipeline_commands(
         encode_command.extend(
             (
                 "-force_key_frames",
-                ",".join(f"{value:.3f}" for value in keyframe_seconds),
+                ",".join(
+                    _keyframe_time(value, frame_rate) for value in keyframe_seconds
+                ),
                 "-forced-idr",
                 "1",
             )

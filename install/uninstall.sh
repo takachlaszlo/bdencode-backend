@@ -17,9 +17,9 @@ Options:
   --source-root PATH        Blu-ray source root (repeatable)
   --purge-data              Also remove the complete data root
   --confirm-data-root PATH  Required exact confirmation for --purge-data
-  --purge-credentials       Remove all eight fixed BDEncode credentials:
-                            image hosts, qBittorrent login, Aither, OpenAI
-                            and Claude (Anthropic)
+  --purge-credentials       Remove all nine fixed BDEncode credentials:
+                            image hosts, qBittorrent login, Aither, the nCore
+                            session cookies, OpenAI and Claude (Anthropic)
   --purge-credential        Legacy option: remove only the ImgBB credential
   -h, --help                Show this help
 
@@ -422,6 +422,7 @@ credential_names=(
     qbittorrent-username
     qbittorrent-password
     tracker-aither-api-token
+    tracker-ncore-cookies
     openai-api-key
     anthropic-api-key
 )
@@ -601,8 +602,12 @@ if sudo test -e "$nginx_target" || sudo test -L "$nginx_target"; then
     nginx_backup=""
 fi
 
-if sudo test -e "$local_nginx_target" || sudo test -L "$local_nginx_target"; then
-    sudo rm -f -- "$local_nginx_target"
+# The loopback page and the WSL page (wsl-install.sh) proxy to the API that is
+# going away.
+wsl_nginx_target=/etc/nginx/conf.d/bdencode-wsl.conf
+if sudo test -e "$local_nginx_target" || sudo test -L "$local_nginx_target" || \
+    sudo test -e "$wsl_nginx_target" || sudo test -L "$wsl_nginx_target"; then
+    sudo rm -f -- "$local_nginx_target" "$wsl_nginx_target"
     if [[ -x "$nginx_binary" ]] && sudo "$nginx_binary" -t >/dev/null 2>&1 && \
         sudo systemctl is-active --quiet nginx.service; then
         sudo systemctl reload nginx.service
@@ -712,6 +717,7 @@ names = (
         "qbittorrent-username.cred",
         "qbittorrent-password.cred",
         "tracker-aither-api-token.cred",
+        "tracker-ncore-cookies.cred",
         "openai-api-key.cred",
         "anthropic-api-key.cred",
     )

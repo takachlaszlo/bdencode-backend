@@ -394,3 +394,20 @@ def test_freeimage_owned_client_cleanup_failure_remains_committed(
 
     assert error.value.provider == "freeimage"
     assert error.value.provider_may_have_committed is True
+
+
+def test_freeimage_missing_key_lets_the_next_host_try(tmp_path: Path) -> None:
+    from bdencode.secrets import SecretUnavailable
+
+    def missing(name: str) -> str:
+        raise SecretUnavailable(name)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing may be sent without a key")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(ImageUploadError) as error:
+        FreeimageClient(credential_loader=missing, client=client).upload_png(_png(tmp_path))
+    assert error.value.allow_fallback is True
+    assert error.value.provider == "freeimage"
+    assert "not configured" in str(error.value)

@@ -270,7 +270,10 @@ static bool collect_playlist_ids(const char *disc_root, id_list_t *list)
     closedir(directory);
     free(playlist_directory);
 
-    qsort(list->items, list->count, sizeof(*list->items), compare_uint32);
+    /* qsort with a NULL array is undefined even for zero items. */
+    if (list->count > 0U) {
+        qsort(list->items, list->count, sizeof(*list->items), compare_uint32);
+    }
     if (list->count > 1U) {
         size_t source;
         size_t destination = 1U;
@@ -1022,7 +1025,8 @@ static int export_json(const char *argument)
         }
     }
     fputs("]}\n", stdout);
-    if (ferror(stdout)) {
+    /* A full pipe or disk shows only when the buffer is flushed. */
+    if (fflush(stdout) != 0 || ferror(stdout)) {
         fprintf(stderr, "Unable to write JSON output\n");
     } else {
         result = EXIT_SUCCESS;

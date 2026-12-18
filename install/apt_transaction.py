@@ -817,11 +817,35 @@ class AptTransaction:
             hold = "hold" if package["was_held"] else "unhold"
             self.run(["apt-mark", hold, package["query_name"]], capture=False)
 
+    DPKG_UPDATES = Path("/var/lib/dpkg/updates")
+
+    def finish_interrupted_dpkg(self) -> bool:
+        """Replay dpkg's own journal left by a power loss; True if there was one.
+
+        While it holds entries, both apt-get and dpkg --unpack refuse to run,
+        so a rollback after a crash mid-upgrade could never start.
+        """
+
+        try:
+            pending = any(self.DPKG_UPDATES.iterdir())
+        except FileNotFoundError:
+            return False
+        if not pending:
+            return False
+        log("dpkg was interrupted; finishing its journal before the rollback")
+        self.run(
+            ["dpkg", "--force-confdef", "--force-confold", "--configure", "-a"],
+            capture=False,
+            check=False,
+        )
+        return True
+
     def rollback(self, transaction: Path) -> None:
         try:
             manifest = self.load_manifest(transaction)
             old_archives = self.validate_archives(transaction, manifest, "old")
             self.write_state(transaction, "ROLLING_BACK")
+            self.finish_interrupted_dpkg()
             rollback_cache = transaction / "rollback-cache"
             self.prepare_private_cache(rollback_cache)
             command = [

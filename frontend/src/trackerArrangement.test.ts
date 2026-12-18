@@ -36,11 +36,17 @@ const tracks: TrackSelection[] = [
   track("hu-forced", "hun", 7, { subtitle_kind: "forced" }),
 ];
 
+/** The same streams behind a video of the given height (2160: nCore's UHD rules). */
+const withVideo = (source: Playlist, height: number): Playlist => ({
+  ...source,
+  streams: [{ ...stream("v", "audio", "hevc"), kind: "video", video: { height } } as unknown as MediaStream, ...source.streams],
+});
+
 const byId = (list: TrackSelection[]) => Object.fromEntries(list.map((item) => [item.stream_id, item]));
 
 describe("arrangeForTracker", () => {
   it("puts the Hungarian dub first for nCore and converts lossless audio at 1080p", () => {
-    const result = arrangeForTracker("ncore", tracks, playlist, "x264");
+    const result = arrangeForTracker("ncore", tracks, playlist);
     const arranged = byId(result.tracks);
     expect(arranged.fr.action).toBe("omit");
     expect(arranged.en.action).toBe("eac3");
@@ -55,11 +61,11 @@ describe("arrangeForTracker", () => {
   });
 
   it("keeps lossless audio at 2160p for nCore", () => {
-    expect(byId(arrangeForTracker("ncore", tracks, playlist, "x265").tracks).en.action).toBe("copy");
+    expect(byId(arrangeForTracker("ncore", tracks, withVideo(playlist, 2160)).tracks).en.action).toBe("copy");
   });
 
   it("keeps only the original and English audio for Aither", () => {
-    const result = arrangeForTracker("aither", tracks, playlist, "x265");
+    const result = arrangeForTracker("aither", tracks, playlist);
     const arranged = byId(result.tracks);
     expect([arranged.hu.action, arranged.fr.action, arranged.en.action]).toEqual(["omit", "omit", "copy"]);
     expect(plannedOrder(result.tracks, playlist).slice(0, 2).map((item) => item.stream.id)).toEqual(["en", "comm"]);
@@ -68,7 +74,7 @@ describe("arrangeForTracker", () => {
 
   it("brings back an omitted Hungarian dub and the original track", () => {
     const omitted = tracks.map((item) => (item.stream_id === "hu" || item.stream_id === "en" ? { ...item, action: "omit" as const } : item));
-    const result = arrangeForTracker("ncore", omitted, playlist, "x265");
+    const result = arrangeForTracker("ncore", omitted, withVideo(playlist, 2160));
     const arranged = byId(result.tracks);
     expect([arranged.hu.action, arranged.en.action]).toEqual(["copy", "copy"]);
     expect(result.notes.join(" ")).toMatch(/magyar hang bekerült/);
@@ -84,21 +90,60 @@ describe("arrangeForTracker", () => {
       ],
     } as unknown as Playlist;
     const plan = [track("thd", "eng", 0), track("thd-core", "eng", 1, { action: "omit" }), track("hu", "hun", 2)];
-    const result = arrangeForTracker("ncore", plan, withCore, "x265");
+    const result = arrangeForTracker("ncore", plan, withVideo(withCore, 2160));
     expect(plannedOrder(result.tracks, withCore).map((item) => item.stream.id)).toEqual(["hu", "thd", "thd-core"]);
     expect(result.notes.join(" ")).toMatch(/AC3-magja kompatibilitási sávként megmarad/);
     // At 1080p the TrueHD becomes E-AC3 itself, so its core is not added.
-    const converted = arrangeForTracker("ncore", plan, withCore, "x264");
+    const converted = arrangeForTracker("ncore", plan, withCore);
     expect(byId(converted.tracks)["thd-core"].action).toBe("omit");
   });
 
   it("changes nothing without a tracker profile", () => {
-    expect(arrangeForTracker("none", tracks, playlist, "x264")).toEqual({ tracks, notes: [] });
+    expect(arrangeForTracker("none", tracks, playlist)).toEqual({ tracks, notes: [] });
   });
 
   it("gives every track a unique order", () => {
-    const orders = arrangeForTracker("ncore", tracks, playlist, "x264").tracks.map((item) => item.order);
+    const orders = arrangeForTracker("ncore", tracks, playlist).tracks.map((item) => item.order);
     expect(new Set(orders).size).toBe(orders.length);
+  });
+});
+
+describe("nCore's rules by video height, LPCM and external dubs", () => {
+  const lpcm = {
+    streams: [
+      stream("en71", "audio", "pcm_bluray", { channels: 8, roles: ["main"] }),
+      stream("en20", "audio", "pcm_bluray", { channels: 2, roles: ["main"] }),
+      stream("hu-forced", "subtitle", "hdmv_pgs_subtitle"),
+    ],
+  } as unknown as Playlist;
+  const plan = [
+    track("en71", "eng", 0),
+    track("en20", "eng", 1),
+    track("hu-forced", "hun", 2, { subtitle_kind: "forced" }),
+  ];
+
+  it("treats a 1080p source as 1080p whatever the encoder, and a 2160p one as UHD", () => {
+    expect(byId(arrangeForTracker("ncore", tracks, withVideo(playlist, 1080)).tracks).en.action).toBe("eac3");
+    expect(byId(arrangeForTracker("ncore", tracks, withVideo(playlist, 2160)).tracks).en.action).toBe("copy");
+  });
+
+  it("converts LPCM at 2160p: multichannel to E-AC3, stereo to FLAC", () => {
+    const result = arrangeForTracker("ncore", plan, withVideo(lpcm, 2160));
+    const after = byId(result.tracks);
+    expect([after.en71.action, after.en20.action]).toEqual(["eac3", "flac"]);
+    expect(result.notes.join(" ")).toMatch(/többcsatornás LPCM-et nem engedi/);
+  });
+
+  it("makes stereo lossless audio FLAC at 1080p, as the backend allows", () => {
+    const after = byId(arrangeForTracker("ncore", plan, withVideo(lpcm, 1080)).tracks);
+    expect([after.en71.action, after.en20.action]).toEqual(["eac3", "flac"]);
+  });
+
+  it("counts an external Hungarian dub: the Hungarian forced subtitle stays", () => {
+    expect(byId(arrangeForTracker("ncore", plan, lpcm).tracks)["hu-forced"].action).toBe("omit");
+    const result = arrangeForTracker("ncore", plan, lpcm, { externalLanguages: ["hun"] });
+    expect(byId(result.tracks)["hu-forced"].action).toBe("copy");
+    expect(result.notes.join(" ")).not.toMatch(/forced felirat kimarad/);
   });
 });
 
@@ -131,7 +176,7 @@ describe("Aither's audio at 1080p", () => {
 
   it("is what the arrangement button does too, and an omitted track stays omitted", () => {
     const omitted = plan.map((item) => (item.stream_id === "en71" ? { ...item, action: "omit" } : item)) as TrackSelection[];
-    const after = byId(arrangeForTracker("aither", omitted, film, "x264", "FILM").tracks);
+    const after = byId(arrangeForTracker("aither", omitted, film, { contentType: "FILM" }).tracks);
     expect(after.en51.action).toBe("eac3");
     expect(after.en71.action).toBe("omit");
   });

@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
-  Clipboard,
   FileCheck2,
   PackageCheck,
   RefreshCw,
@@ -9,18 +8,22 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type {
   Artifact,
+  DiscScanResult,
   Job,
+  Playlist,
   ReleaseMetadataPayload,
   ReleasePreparation,
   ReleaseProfileList,
   ReleaseValidationResult,
   TrackerReleaseProfile,
+  TrackSelection,
 } from "../api/types";
 import { t } from "../i18n";
+import { fittedReleaseAudio, primaryLanguage, releaseAudio, remuxReleaseAudio, remuxResolution, trackLanguage } from "../releaseName";
 import { formatBytes, humanize } from "../utils";
 import { ReleaseUploadCard } from "./ReleaseUploadCard";
 import { Badge, Button, Card, EmptyState, LoadingPanel, Modal, Notice } from "./ui";
@@ -137,27 +140,97 @@ function outputStem(job: Job, outputArtifact?: Artifact): string {
   return source.replace(/\.mkv$/i, "");
 }
 
-function defaultDraft(job: Job, releaseName: string): ReleaseDraft {
+const AUDIO_LABELS: Record<string, string> = {
+  TRUEHD: "TrueHD", DTSHDMA: "DTS-HD MA", DTSX: "DTS:X", DTSHDHRA: "DTS-HD HRA", DTS: "DTS",
+  DD: "AC-3", DDP: "E-AC-3", FLAC: "FLAC", LPCM: "LPCM", AAC: "AAC", OPUS: "Opus",
+};
+const ACTION_LABELS: Record<string, string> = { ac3: "AC-3", eac3: "E-AC-3", flac: "FLAC", flac16: "FLAC", dts: "DTS" };
+const VIDEO_CODECS: Record<string, string> = { h264: "H.264", hevc: "H.265", vc1: "VC-1", mpeg2video: "MPEG-2", av1: "AV1" };
+
+/** The saved plan's tracks, in the shape the naming helpers read. */
+function savedTracks(selection: Record<string, unknown>): TrackSelection[] {
+  const raw = Array.isArray(selection.tracks) ? selection.tracks.filter(isRecord) : [];
+  return raw.flatMap((track, index) => typeof track.stream_id === "string" ? [{
+    stream_id: track.stream_id,
+    action: (typeof track.action === "string" ? track.action : "copy") as TrackSelection["action"],
+    language: typeof track.language === "string" && track.language ? track.language : null,
+    name: null,
+    default: track.default === true,
+    order: typeof track.order === "number" ? track.order : index,
+  }] : []);
+}
+
+/** The fitted external audio tracks' languages (ISO 639-2) of a saved plan. */
+function savedExternalLanguages(selection: Record<string, unknown>): string[] {
+  const sources = Array.isArray(selection.external_sources) ? selection.external_sources.filter(isRecord) : [];
+  return sources.flatMap((source) => (Array.isArray(source.tracks) ? source.tracks.filter(isRecord) : [])
+    .flatMap((track) => typeof track.language === "string" && track.language ? [track.language] : []));
+}
+
+function savedPlaylist(selection: Record<string, unknown>, scan: DiscScanResult | null | undefined): Playlist | undefined {
+  const id = selection.playlist_id;
+  return scan?.playlists.find((item) => item.playlist_id === id) ?? (scan?.playlists.length === 1 ? scan.playlists[0] : undefined);
+}
+
+function defaultDraft(job: Job, releaseName: string, scan?: DiscScanResult | null): ReleaseDraft {
   const selection = selectionRecord(job);
   const yearMatch = /(?:^|[. (])(19\d{2}|20\d{2}|21\d{2})(?:[. )]|$)/.exec(releaseName);
-  const tracks = Array.isArray(selection.tracks) ? selection.tracks.filter(isRecord) : [];
-  const audioCodecs = [...new Set(tracks.flatMap((track) => {
-    const action = typeof track.action === "string" ? track.action : "";
-    return action && action !== "omit" && action !== "copy" ? [action.toUpperCase()] : [];
-  }))];
-  const languages = [...new Set(tracks.flatMap((track) => {
-    const language = typeof track.language === "string" ? track.language : "";
-    return language ? [language] : [];
-  }))];
-  const encoder = isRecord(selection.video) && isRecord(selection.video.settings)
+  const mode = selection.mode === "remux" || selection.mode === "fit" ? selection.mode : "encode";
+  const tracks = savedTracks(selection);
+  const kept = tracks.filter((track) => track.action !== "omit");
+  const external = savedExternalLanguages(selection);
+  const playlist = savedPlaylist(selection, scan);
+  const video = playlist?.streams.find((stream) => stream.kind === "video");
+  const height = video?.video?.height ?? 0;
+
+  // Copied tracks keep their own codec: the scan's stream tells which.
+  const audioCodecs = [...new Set(playlist
+    ? [...(mode === "remux" ? remuxReleaseAudio : releaseAudio)(tracks, playlist), ...fittedReleaseAudio(external)]
+        .flatMap((item) => AUDIO_LABELS[item.codec] ? [AUDIO_LABELS[item.codec]] : [])
+    : [
+        ...kept.flatMap((track) => ACTION_LABELS[track.action] ? [ACTION_LABELS[track.action]] : []),
+        ...(external.length ? ["AC-3"] : []),
+      ])];
+  // A track that keeps the disc's language takes the stream's own.
+  const languages = [...new Set([
+    ...kept.flatMap((track) => {
+      if (!playlist) return track.language ? [primaryLanguage(track.language)] : [];
+      const stream = playlist.streams.find((item) => item.id === track.stream_id);
+      return stream && stream.kind !== "video" ? [trackLanguage(track, playlist)] : [];
+    }),
+    ...external.map(primaryLanguage),
+  ].filter((item) => item !== "und"))];
+
+  const settingsEncoder = isRecord(selection.video) && isRecord(selection.video.settings)
     && typeof selection.video.settings.encoder === "string"
     ? selection.video.settings.encoder
     : typeof job.settings.encoder === "string"
       ? job.settings.encoder
-      : "x264";
-  // ``job.disc_type`` is the operator's request and defaults to AUTO; the real
-  // disc kind decides the encoder (UHD is always x265), so use that as well.
-  const uhd = job.disc_type === "UHD" || (job.disc_type !== "BD" && encoder === "x265");
+      : null;
+  let uhd: boolean;
+  let resolution: string;
+  let videoCodec: string;
+  if (mode === "encode") {
+    // ``job.disc_type`` is the operator's request and defaults to AUTO; the real
+    // disc kind decides the encoder (UHD is always x265), so use that as well.
+    const encoder = settingsEncoder ?? (scan?.disc_kind === "uhd" ? "x265" : "x264");
+    uhd = height > 0
+      ? height > 1088
+      : scan
+        ? scan.disc_kind === "uhd"
+        : job.disc_type === "UHD" || (job.disc_type !== "BD" && encoder === "x265");
+    resolution = uhd ? "2160p" : "1080p";
+    videoCodec = encoder === "x265" ? "H.265" : "H.264";
+  } else {
+    // A remux or a fitted file keeps the source video: the scan, else the file name, tells what it is.
+    uhd = height > 0 ? height > 1088 : scan ? scan.disc_kind === "uhd" : /\b2160p\b/i.test(releaseName);
+    resolution = height > 0 ? remuxResolution(video?.video) : uhd ? "2160p" : "1080p";
+    videoCodec = VIDEO_CODECS[(video?.codec ?? "").toLowerCase()]
+      ?? (/\b(?:HEVC|x265|H\.?265)\b/i.test(releaseName) ? "H.265"
+        : /\bVC-?1\b/i.test(releaseName) ? "VC-1"
+          : /\bMPEG-?2\b/i.test(releaseName) ? "MPEG-2"
+            : "H.264");
+  }
   return {
     profileId: "",
     releaseName,
@@ -168,8 +241,8 @@ function defaultDraft(job: Job, releaseName: string): ReleaseDraft {
     tmdbId: "",
     category: job.content_type === "SERIES" ? "TV" : "Movie",
     sourceMedia: uhd ? "UHD Blu-ray" : "Blu-ray",
-    resolution: uhd ? "2160p" : "1080p",
-    videoCodec: encoder === "x265" ? "H.265" : "H.264",
+    resolution,
+    videoCodec,
     audioCodecs: audioCodecs.join(", ") || "Unknown",
     languages: languages.join(", ") || "und",
   };
@@ -280,10 +353,22 @@ function actionNeedsReview(value: ReleasePreparation | undefined): boolean {
     .some((receipt) => ["REJECTED", "UNKNOWN"].includes(receiptOutcome(receipt) ?? ""));
 }
 
-export function ReleasePanel({ job, outputArtifact }: { job: Job; outputArtifact?: Artifact }) {
+export function ReleasePanel({ job, outputArtifact, scan }: { job: Job; outputArtifact?: Artifact; scan?: DiscScanResult | null }) {
   const queryClient = useQueryClient();
   const releaseName = outputStem(job, outputArtifact);
-  const [draft, setDraft] = useState<ReleaseDraft>(() => defaultDraft(job, releaseName));
+  const [draft, setDraft] = useState<ReleaseDraft>(() => defaultDraft(job, releaseName, scan));
+  const [draftEdited, setDraftEdited] = useState(false);
+  // The scan may arrive after the panel: its facts refine an untouched draft.
+  useEffect(() => {
+    if (!scan || draftEdited) return;
+    setDraft((value) => ({ ...defaultDraft(job, releaseName, scan), profileId: value.profileId }));
+    // Only a newly loaded scan re-derives the draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scan]);
+  function editDraft(change: Partial<ReleaseDraft>) {
+    setDraftEdited(true);
+    setDraft((value) => ({ ...value, ...change }));
+  }
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [validationResult, setValidationResult] = useState<ReleaseValidationResult | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PreparationApprovalSnapshot | null>(null);
@@ -397,17 +482,12 @@ export function ReleasePanel({ job, outputArtifact }: { job: Job; outputArtifact
     action.mutate({ name, id: currentId, version: current.version });
   }
 
-  async function copyValue(value: unknown) {
-    if (typeof value === "string" && value) await navigator.clipboard.writeText(value);
-  }
-
   if (job.state !== "COMPLETED") {
     return <EmptyState icon={<PackageCheck size={28} />} title={t("A release még nem készíthető elő", "The release cannot be prepared yet")} description={t("A release-csomag (NFO, leírás, MediaInfo, képek) csak sikeres encode és QC után építhető fel.", "The release kit (NFO, description, MediaInfo, images) can only be built after a successful encode and QC.")} />;
   }
   if (profilesQuery.isLoading || preparationsQuery.isLoading) return <LoadingPanel label={t("Release-adatok betöltése…", "Loading release data…")} />;
 
   const profile = profiles.find((item) => item.profile_id === (current?.profile_id ?? profileId));
-  const description = manifestFact(manifest, "description_bbcode", "description", "bbcode");
   const payloadSize = manifestFact(manifest, "payload_size", "size_bytes");
   const hasVersion = typeof current?.version === "number";
   const busy = create.isPending || validate.isPending || action.isPending || remove.isPending;
@@ -451,19 +531,19 @@ export function ReleasePanel({ job, outputArtifact }: { job: Job; outputArtifact
 
           <form onSubmit={(event) => { event.preventDefault(); create.mutate(); }}>
             <div className="release-form-grid">
-              <label className="field">{t("Trackerprofil", "Tracker profile")}<select required value={profileId} onChange={(event) => setDraft((value) => ({ ...value, profileId: event.target.value }))}><option value="">{t("Válassz profilt…", "Choose a profile…")}</option>{profiles.map((item) => <option key={item.profile_id} value={item.profile_id}>{item.display_name}</option>)}</select></label>
-              <label className="field">{t("Év", "Year")}<input required inputMode="numeric" min="1878" max="2200" type="number" value={draft.year} onChange={(event) => setDraft((value) => ({ ...value, year: event.target.value }))} /></label>
+              <label className="field">{t("Trackerprofil", "Tracker profile")}<select required value={profileId} onChange={(event) => editDraft({ profileId: event.target.value })}><option value="">{t("Válassz profilt…", "Choose a profile…")}</option>{profiles.map((item) => <option key={item.profile_id} value={item.profile_id}>{item.display_name}</option>)}</select></label>
+              <label className="field">{t("Év", "Year")}<input required inputMode="numeric" min="1878" max="2200" type="number" value={draft.year} onChange={(event) => editDraft({ year: event.target.value })} /></label>
               <label className="field release-field--wide">{t("Release-név", "Release name")}<input required readOnly aria-readonly="true" maxLength={240} value={releaseName} /><small>{t("Az ellenőrzött OUTPUT MKV fájlnevéből származik.", "Taken from the file name of the verified OUTPUT MKV.")}</small></label>
-              <label className="field release-field--wide">{t("Cím", "Title")}<input required maxLength={300} value={draft.title} onChange={(event) => setDraft((value) => ({ ...value, title: event.target.value }))} /></label>
-              <label className="field">Edition<input maxLength={160} value={draft.edition} onChange={(event) => setDraft((value) => ({ ...value, edition: event.target.value }))} /></label>
-              <label className="field">{t("Kategória", "Category")}<input required value={draft.category} onChange={(event) => setDraft((value) => ({ ...value, category: event.target.value }))} /></label>
-              <label className="field">IMDb ID<input pattern="tt[0-9]{7,10}" placeholder="tt1234567" value={draft.imdbId} onChange={(event) => setDraft((value) => ({ ...value, imdbId: event.target.value }))} /></label>
-              <label className="field">TMDb ID<input min="1" type="number" value={draft.tmdbId} onChange={(event) => setDraft((value) => ({ ...value, tmdbId: event.target.value }))} /></label>
-              <label className="field">{t("Forrás", "Source")}<input required value={draft.sourceMedia} onChange={(event) => setDraft((value) => ({ ...value, sourceMedia: event.target.value }))} /></label>
-              <label className="field">{t("Felbontás", "Resolution")}<input required value={draft.resolution} onChange={(event) => setDraft((value) => ({ ...value, resolution: event.target.value }))} /></label>
-              <label className="field">{t("Videokodek", "Video codec")}<input required value={draft.videoCodec} onChange={(event) => setDraft((value) => ({ ...value, videoCodec: event.target.value }))} /></label>
-              <label className="field">{t("Audiókodekek", "Audio codecs")}<input required value={draft.audioCodecs} onChange={(event) => setDraft((value) => ({ ...value, audioCodecs: event.target.value }))} /><small>{t("Vesszővel elválasztva.", "Comma-separated.")}</small></label>
-              <label className="field release-field--wide">{t("Nyelvek", "Languages")}<input required value={draft.languages} onChange={(event) => setDraft((value) => ({ ...value, languages: event.target.value }))} /><small>{t("Normalizált BCP-47 kódok, vesszővel elválasztva.", "Normalized BCP-47 codes, comma-separated.")}</small></label>
+              <label className="field release-field--wide">{t("Cím", "Title")}<input required maxLength={300} value={draft.title} onChange={(event) => editDraft({ title: event.target.value })} /></label>
+              <label className="field">Edition<input maxLength={160} value={draft.edition} onChange={(event) => editDraft({ edition: event.target.value })} /></label>
+              <label className="field">{t("Kategória", "Category")}<input required value={draft.category} onChange={(event) => editDraft({ category: event.target.value })} /></label>
+              <label className="field">IMDb ID<input pattern="tt[0-9]{7,10}" placeholder="tt1234567" value={draft.imdbId} onChange={(event) => editDraft({ imdbId: event.target.value })} /></label>
+              <label className="field">TMDb ID<input min="1" type="number" value={draft.tmdbId} onChange={(event) => editDraft({ tmdbId: event.target.value })} /></label>
+              <label className="field">{t("Forrás", "Source")}<input required value={draft.sourceMedia} onChange={(event) => editDraft({ sourceMedia: event.target.value })} /></label>
+              <label className="field">{t("Felbontás", "Resolution")}<input required value={draft.resolution} onChange={(event) => editDraft({ resolution: event.target.value })} /></label>
+              <label className="field">{t("Videokodek", "Video codec")}<input required value={draft.videoCodec} onChange={(event) => editDraft({ videoCodec: event.target.value })} /></label>
+              <label className="field">{t("Audiókodekek", "Audio codecs")}<input required value={draft.audioCodecs} onChange={(event) => editDraft({ audioCodecs: event.target.value })} /><small>{t("Vesszővel elválasztva.", "Comma-separated.")}</small></label>
+              <label className="field release-field--wide">{t("Nyelvek", "Languages")}<input required value={draft.languages} onChange={(event) => editDraft({ languages: event.target.value })} /><small>{t("Normalizált BCP-47 kódok, vesszővel elválasztva.", "Normalized BCP-47 codes, comma-separated.")}</small></label>
             </div>
             <Button className="release-create-button" type="submit" icon={<PackageCheck size={17} />} loading={create.isPending} disabled={invalidDraft || !profiles.length}>{t("Új előkészítés létrehozása", "Create new preparation")}</Button>
           </form>
@@ -504,7 +584,6 @@ export function ReleasePanel({ job, outputArtifact }: { job: Job; outputArtifact
               {!supportsUpload && (
               <Button title={!supportsDupeCheck ? t("A trackerprofil nem támogat dupe checket.", "The tracker profile does not support a dupe check.") : undefined} variant="secondary" icon={<SearchCheck size={16} />} loading={action.isPending && action.variables?.name === "dupe-check"} disabled={busy || !hasVersion || state !== "READY" || !supportsDupeCheck} onClick={() => run("dupe-check")}>Dupe check</Button>
               )}
-              {typeof description === "string" && <Button variant="ghost" icon={<Clipboard size={16} />} disabled={busy} onClick={() => void copyValue(description)}>{t("Leírás másolása", "Copy description")}</Button>}
               <Button variant="danger" icon={<Trash2 size={16} />} disabled={busy || !hasVersion || activeState || preservedAuditState} onClick={() => setDeleteTarget(approvalSnapshot(current, preparations))}>{t("Terv törlése", "Delete plan")}</Button>
             </div>
           </Card>

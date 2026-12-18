@@ -116,6 +116,10 @@ HUNGARIAN_REMUX_NAME_PATTERN = re.compile(
 # The Hungarian tags name the same codecs without hyphens.
 _REMUX_CODEC_NAMES = {"VC1": "VC-1", "MPEG2": "MPEG-2"}
 _GROUP_RE = re.compile(_GROUP)
+# Tokens with a hyphen of their own that can end a name right before ``-GROUP``.
+_HYPHENATED_TOKEN = re.compile(
+    r"(?:VC-1|MPEG-2|DTS-HD|DTS-X|DTS-ES|E-?AC-?3|AC-3|Dual-Audio)(?=-|$)", re.IGNORECASE
+)
 
 # Order matters: the first alternative that ends on a token boundary wins.
 _AUDIO = (
@@ -256,11 +260,14 @@ def parse_remux_name(name: str) -> ReleaseName | None:
     """Split an Aither remux name; the audio tokens follow the video codec."""
 
     # The group follows the first hyphen of the last dot-separated part
-    # (``...5.1-TAG``); the audio tokens themselves may contain hyphens.
+    # (``...5.1-TAG``) that is not inside a token like VC-1 or DTS-X
+    # (``...VC-1-TAG``, ``...DTS-X-TAG``).
     head, dot, last = name.rpartition(".")
     group: str | None = None
-    if "-" in last:
-        last, _, group = last.partition("-")
+    token = _HYPHENATED_TOKEN.match(last)
+    split = last.find("-", token.end() if token else 0)
+    if split >= 0:
+        last, group = last[:split], last[split + 1 :]
         if not last or not _GROUP_RE.fullmatch(group):
             return None
     body = f"{head}{dot}{last}"
@@ -333,6 +340,32 @@ def _token_kind(text: str) -> str | None:
     if token is None:
         return None
     return next((kind for kind, value in token.groupdict().items() if value), None)
+
+
+_DYNAMIC_LABELS = {"dv": "DV", "hdr10plus": "HDR10+", "hdr": "HDR", "hlg": "HLG"}
+_RESOLUTION_TOKEN = re.compile(r"\d{3,4}[pi]")
+
+
+def dynamic_range_tags(name: str) -> tuple[str, ...]:
+    """The HDR flavours a release name states, as DV, HDR10+, HDR, HLG.
+
+    Read with the grammar's own token table, so HDR10Plus, HDR10P, HDR10, DoVi
+    and Dolby.Vision count too.  Only the part after the resolution: a title
+    word is never a tag.
+    """
+
+    tokens = name.split(".")
+    start = next((index + 1 for index, token in enumerate(tokens) if _RESOLUTION_TOKEN.fullmatch(token)), len(tokens))
+    found: set[str] = set()
+    for index in range(start, len(tokens)):
+        # The last token carries the group: ``HDR-GROUP``.
+        token = tokens[index].partition("-")[0] if index == len(tokens) - 1 else tokens[index]
+        kind = _token_kind(token)
+        if kind is None and index + 1 < len(tokens):
+            kind = _token_kind(f"{token}.{tokens[index + 1]}")  # Dolby.Vision
+        if kind in _DYNAMIC_LABELS:
+            found.add(kind)
+    return tuple(_DYNAMIC_LABELS[kind] for kind in _DYNAMIC_LABELS if kind in found)
 
 
 def _remux_problems(parsed: ReleaseName, facts: ReleaseFacts) -> list[str]:

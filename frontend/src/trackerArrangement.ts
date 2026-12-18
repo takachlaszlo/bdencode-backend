@@ -2,8 +2,12 @@ import type { MediaStream, Playlist, TrackSelection } from "./api/types";
 import { t } from "./i18n";
 import { audioCodecFamily, type TrackerProfile } from "./releaseName";
 
-/** Formats an nCore 1080p encode may not carry: they become E-AC3 (DD+) 5.1, 1024 kbps. */
+/** Formats an nCore 1080p encode may not carry (backend NCORE_1080P_AUDIO): FLAC from a lossless source of at most 2.0, E-AC3 (DD+) 5.1, 1024 kbps otherwise. */
 const NCORE_1080P_FORBIDDEN = new Set(["TRUEHD", "DTSHDMA", "DTSHDHRA", "DTSX", "LPCM"]);
+/** What nCore 2160p does not allow among the disc's formats (backend NCORE_2160P_AUDIO): LPCM. */
+const NCORE_2160P_FORBIDDEN = new Set(["LPCM"]);
+/** The backend's lossless families: a FLAC made from one of these, up to 2.0, is allowed at 1080p. */
+const LOSSLESS = new Set(["TRUEHD", "DTSHDMA", "DTSX", "FLAC", "LPCM"]);
 
 /** What Aither's trumping rule calls lossless, for a live action encode up to 1080p. */
 const AITHER_LOSSLESS = new Set(["TRUEHD", "DTSHDMA", "DTSX", "LPCM", "FLAC"]);
@@ -72,9 +76,24 @@ const languageName = (code: string) => {
   return name ? t(name.hu, name.en) : code;
 };
 
+function videoHeight(playlist: Playlist): number {
+  return playlist.streams.find((stream) => stream.kind === "video")?.video?.height ?? 0;
+}
+
+/** A 2160p source: the output keeps the source's size, whichever encoder makes it. */
+function isUhd(playlist: Playlist): boolean {
+  return videoHeight(playlist) > 1088;
+}
+
 function isAitherLiveAction1080p(playlist: Playlist, contentType: string | undefined): boolean {
-  const height = playlist.streams.find((stream) => stream.kind === "video")?.video?.height ?? 0;
+  const height = videoHeight(playlist);
   return height > 0 && height <= 1080 && (contentType ?? "").toUpperCase() !== "ANIME";
+}
+
+/** An external (fitted) track's language, as the plan's languages are written. */
+function externalLanguage(code: string): string {
+  const lower = code.toLowerCase();
+  return ISO639_2_TO_BCP47[lower] ?? lower.split("-")[0];
 }
 
 function aitherAudioChange(stream: MediaStream, action: TrackSelection["action"]): "eac3" | "flac16" | null {
@@ -127,15 +146,20 @@ export function aitherEncodeAudio(
  * Rearrange a track plan for a tracker's rules: allowed languages and formats,
  * output order and the default audio.  Choices the operator already made to
  * omit a track are kept; everything changed is explained in ``notes``.
+ * Whether nCore's 2160p rules apply follows the video's height.
+ * ``externalLanguages``: the fitted external audio tracks' languages (ISO 639-2);
+ * like the backend, they count as dubs.
  */
 export function arrangeForTracker(
   profile: TrackerProfile,
   tracks: TrackSelection[],
   playlist: Playlist,
-  encoder: "x264" | "x265",
-  contentType?: string,
+  options: { contentType?: string; externalLanguages?: string[] } = {},
 ): TrackerArrangement {
   if (profile === "none") return { tracks, notes: [] };
+  const { contentType } = options;
+  const external = new Set((options.externalLanguages ?? []).map(externalLanguage));
+  const uhd = isUhd(playlist);
   const notes: string[] = [];
   const updates = new Map<string, Partial<TrackSelection>>();
   const update = (id: string, change: Partial<TrackSelection>) => updates.set(id, { ...updates.get(id), ...change });
@@ -148,7 +172,8 @@ export function arrangeForTracker(
   const actionOf = (item: Entry) => updates.get(item.track.stream_id)?.action ?? item.track.action;
 
   // The original-language track is mandatory; nCore is about the Hungarian dub as well.
-  for (const language of profile === "ncore" ? ["hu", original] : [original]) {
+  // A fitted external Hungarian dub already is that Hungarian track.
+  for (const language of profile === "ncore" && !external.has("hu") ? ["hu", original] : [original]) {
     if (!language || audio.some((item) => !item.commentary && item.language === language && actionOf(item) !== "omit")) continue;
     const candidate = audio.find((item) => !item.commentary && item.language === language && (language === "hu" || !item.dub))
       ?? audio.find((item) => !item.commentary && item.language === language);
@@ -178,9 +203,27 @@ export function arrangeForTracker(
         notes.push(aitherAudioNote(item.language, item.stream, change));
       }
     }
-    if (profile === "ncore" && encoder === "x264" && actionOf(item) === "copy" && NCORE_1080P_FORBIDDEN.has(family)) {
+    if (profile === "ncore" && actionOf(item) === "copy" && (uhd ? NCORE_2160P_FORBIDDEN : NCORE_1080P_FORBIDDEN).has(family)) {
+      const source = item.stream.codec_profile || item.stream.codec;
+      const name = languageName(item.language);
+      const resolution = uhd ? "2160p" : "1080p";
+      if (LOSSLESS.has(family) && (item.stream.channels ?? 0) > 0 && (item.stream.channels ?? 0) <= 2) {
+        update(item.track.stream_id, { action: "flac" });
+        notes.push(t(
+          `A(z) ${name} ${source} sáv FLAC lesz: ${resolution}-n az nCore ezt a formátumot nem engedi, a legfeljebb 2.0-s veszteségmentes hangot FLAC-ként igen.`,
+          `The ${name} ${source} track becomes FLAC: nCore does not allow this format at ${resolution}, but allows lossless audio of at most 2.0 as FLAC.`,
+        ));
+        continue;
+      }
       update(item.track.stream_id, { action: "eac3" });
       const downmix = (item.stream.channels ?? 0) > 6;
+      if (uhd) {
+        notes.push(t(
+          `A(z) ${name} ${source} sáv E-AC3 (DD+) 5.1, 1024 kbps lesz: az nCore a többcsatornás LPCM-et nem engedi.${downmix ? " A 7.1 5.1-re keveredik (FFmpeg-gel 7.1-es E-AC3 nem készíthető)." : ""}`,
+          `The ${name} ${source} track becomes E-AC3 (DD+) 5.1, 1024 kbps: nCore does not allow multichannel LPCM.${downmix ? " The 7.1 is downmixed to 5.1 (FFmpeg cannot make 7.1 E-AC3)." : ""}`,
+        ));
+        continue;
+      }
       notes.push(t(
         `A(z) ${languageName(item.language)} ${item.stream.codec_profile || item.stream.codec} sáv E-AC3 (DD+) 5.1, 1024 kbps lesz: 1080p-n az nCore nem engedi a veszteségmentes hangot.${downmix ? " A 7.1 5.1-re keveredik (FFmpeg-gel 7.1-es E-AC3 nem készíthető)." : ""}`,
         `The ${languageName(item.language)} ${item.stream.codec_profile || item.stream.codec} track becomes E-AC3 (DD+) 5.1, 1024 kbps: nCore does not allow lossless audio at 1080p.${downmix ? " The 7.1 is downmixed to 5.1 (FFmpeg cannot make 7.1 E-AC3)." : ""}`,
@@ -229,7 +272,8 @@ export function arrangeForTracker(
   }
 
   const subtitles = entries(tracks, playlist, "subtitle");
-  const dubbed = new Set(orderedAudio.filter((item) => !item.commentary).map((item) => item.language));
+  // External audio counts as a dub, as in the backend's check.
+  const dubbed = new Set([...orderedAudio.filter((item) => !item.commentary).map((item) => item.language), ...external]);
   const subtitleRank = (item: Entry): number => {
     const kind = item.track.subtitle_kind === "forced" ? 0 : item.stream.roles.includes("sdh") ? 2 : 1;
     if (profile === "ncore" && item.language === "hu") return kind;

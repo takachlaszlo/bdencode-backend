@@ -1193,6 +1193,7 @@ class Database:
                         f"""
                         SELECT * FROM jobs
                         WHERE id != ? AND state IN ({placeholders})
+                            AND control_state != 'PAUSED'
                         LIMIT 1
                         """,
                         (job_id, *(state.value for state in BLOCKING_STATES)),

@@ -621,6 +621,8 @@ meson setup --buildtype release --default-library=static --prefix "$tool_release
 ninja -C "$vmaf_source/libvmaf/build"
 ninja -C "$vmaf_source/libvmaf/build" test
 ninja -C "$vmaf_source/libvmaf/build" install
+# The library is installed into the tool release; the source tree is not needed.
+rm -rf -- "$vmaf_source"
 ln -s "$tool_release/vmaf/bin/vmaf" "$tool_release/bin/vmaf"
 "$tool_release/bin/vmaf" --version
 
@@ -1034,6 +1036,52 @@ if ! wait_for_api; then
     exit 1
 fi
 succeeded=1
+
+# Retention is post-commit and best-effort: it must never fail a healthy
+# install.  Each kind keeps the current release and the two newest others (the
+# rollback targets); every update used to leave about 1 GB behind for good.
+prune_releases() {
+    local parent="$1" current="$2" use_sudo="$3" release resolved kept=0
+    local -A keep=()
+    current="$(readlink -f "$current")" || return 0
+    [[ "$(dirname "$current")" == "$parent" ]] || return 0
+    keep["$current"]=1
+    mapfile -t candidates < <(
+        find "$parent" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' |
+            grep -E '^[0-9]{8}T[0-9]{6}Z' | sort -r
+    )
+    for release in "${candidates[@]}"; do
+        resolved="$parent/$release"
+        [[ -n "${keep[$resolved]+x}" ]] && continue
+        if ((kept < 2)); then
+            keep["$resolved"]=1
+            kept=$((kept + 1))
+        fi
+    done
+    # A kept tool release may borrow another release's VMAF build.
+    for release in "${!keep[@]}"; do
+        if [[ -L "$release/vmaf" ]]; then
+            resolved="$(readlink -f "$release/vmaf")"
+            [[ "$(dirname "$(dirname "$resolved")")" == "$parent" ]] && keep["$(dirname "$resolved")"]=1
+        fi
+    done
+    for release in "${candidates[@]}"; do
+        resolved="$parent/$release"
+        [[ -n "${keep[$resolved]+x}" || -L "$resolved" ]] && continue
+        if [[ "$use_sudo" == 1 ]]; then
+            sudo rm -rf -- "$resolved"
+        else
+            rm -rf -- "$resolved"
+        fi
+    done
+}
+set +e
+prune_releases "$app_root/releases" "$app_root/current" 0
+prune_releases "$app_root/tools/releases" "$app_root/tools/current" 0
+prune_releases "$frontend_root/releases" "$frontend_root/current" 1
+find "$data_root/cache/build" -mindepth 1 -maxdepth 1 -type d -name 'vmaf-*' \
+    ! -name "vmaf-$release_id" -exec rm -rf -- {} + 2>/dev/null
+set -e
 
 echo "BDEncode installed at $app_root/current"
 echo "Worker CPUQuota=$cpu_quota (${cpu_percent}% of ${logical_cpus} logical CPUs)"

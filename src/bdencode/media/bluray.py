@@ -14,6 +14,7 @@ from enum import StrEnum
 from fractions import Fraction
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -22,6 +23,8 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from .language import LanguageDecision, LanguageResolver
 
+
+_LOG = logging.getLogger(__name__)
 
 DEFAULT_SOURCE_ROOT = Path("/home/accofil/storage")
 
@@ -494,6 +497,20 @@ class BluRayScanner:
         )
 
         playlists: list[PlaylistCandidate] = []
+        skipped: list[str] = []
+
+        def build(
+            playlist_id: str, probe: Mapping[str, Any], metadata: Mapping[str, Any]
+        ) -> PlaylistCandidate | None:
+            # One malformed playlist (a clip whose out time is not after its in
+            # time) must not end the scan of the whole disc.
+            try:
+                return self._playlist_from_payload(playlist_id, probe, metadata)
+            except ValueError as error:
+                _LOG.warning("skipping playlist %s: %s", playlist_id, error)
+                skipped.append(playlist_id)
+                return None
+
         if self.capabilities.ffprobe and self.capabilities.ffprobe_bluray:
 
             def probe_one(playlist_id: str) -> PlaylistCandidate | None:
@@ -508,7 +525,7 @@ class BluRayScanner:
                         metadata,
                     )
                     probe = self._with_pcm_bluray_bit_depth(root, probe, metadata)
-                return self._playlist_from_payload(playlist_id, probe or {}, metadata)
+                return build(playlist_id, probe or {}, metadata)
 
             # ``map`` keeps the playlist order, whatever order the probes finish in.
             with ThreadPoolExecutor(max_workers=self.probe_workers) as pool:
@@ -517,9 +534,18 @@ class BluRayScanner:
                 )
         elif native_by_id:
             playlists.extend(
-                self._playlist_from_payload(playlist_id, {}, native_by_id[playlist_id])
-                for playlist_id in playlist_ids
-                if playlist_id in native_by_id
+                item
+                for item in (
+                    build(playlist_id, {}, native_by_id[playlist_id])
+                    for playlist_id in playlist_ids
+                    if playlist_id in native_by_id
+                )
+                if item is not None
+            )
+        if skipped:
+            warnings.append(
+                "Skipped playlist(s) with invalid clip timestamps: "
+                + ", ".join(sorted(skipped))
             )
         else:
             fallback = self._fallback_largest_clip(root)

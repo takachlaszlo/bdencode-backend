@@ -705,6 +705,16 @@ def verify_audio_output(
         )
     sample_rate_match = encode.sample_rate == expected_sample_rate
     channels_match = encode.channels == expected_channels
+    if (
+        not channels_match
+        and getattr(policy, "strategy", None) == "dts_core_extract"
+        and source.channels == 7
+        and encode.channels in {6, 7}
+    ):
+        # The core of a 6.1 DTS-HD MA is plain 5.1 or DTS-ES with its own
+        # back-centre channel; both are what the disc holds.
+        channels_match = True
+        expected_channels = encode.channels
     if policy.pcm_match_required:
         # Some Blu-ray PCM streams do not carry a channel-layout label even
         # though their channel count and decoded samples are unambiguous.  A

@@ -1,8 +1,8 @@
 /* BDEncode 2.2 additions: player, pixel inspector, profile library,
    quality options, statistics and database backups. */
 
-.modal--wide { width: min(1320px, 100%); max-height: calc(100vh - 40px); display: flex; flex-direction: column; }
-.modal--wide .modal__body { overflow: auto; }
+/* The base .modal (styles.css) already caps its height and scrolls its body. */
+.modal--wide { width: min(1320px, 100%); }
 
 .link-button { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; font-size: 11px; font-weight: 700; }
 .link-button:hover { text-decoration: underline; }

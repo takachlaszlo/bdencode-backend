@@ -99,8 +99,8 @@ def test_media_sources_render_for_supported_debian_releases() -> None:
     assert 'bookworm|trixie) media_suite="$VERSION_CODENAME"' in installer
     assert 'sed "s|@SUITE@|$media_suite|g"' in installer
     assert "@SUITE@-security" in sources
-    assert 'ReadOnlyPaths="@SOURCE_ROOT@"' in api_unit
-    assert 'ReadOnlyPaths="@SOURCE_ROOT@"' in worker_unit
+    assert 'ReadOnlyPaths=-"@SOURCE_ROOT@"' in api_unit
+    assert 'ReadOnlyPaths=-"@SOURCE_ROOT@"' in worker_unit
     assert "@DATA_ROOT@/release-kits" in api_unit
     assert "@DATA_ROOT@/release-kits" in worker_unit
     assert '"$data_root/release-kits"' in installer

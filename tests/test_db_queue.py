@@ -685,3 +685,22 @@ def test_concurrent_failed_retries_preserve_single_active_guard(database):
     unchanged = database.get_job(loser.id)
     assert unchanged.state is JobState.FAILED
     assert unchanged.version == loser.version
+
+
+def test_failed_retry_is_not_blocked_by_a_paused_encode(database):
+    queue = JobQueue(database)
+    failed = fail_at_muxing(queue, "retry-beside-paused")
+    other = enqueue(queue, "paused-encode")
+    claimed = queue.claim_next()
+    assert claimed is not None and claimed.id == other.id
+    for target in (JobState.READY, JobState.ENCODING):
+        queue.advance(other.id, target)
+    requested = queue.request_pause(other.id)
+    queue.acknowledge_pause(
+        other.id, expected_control_revision=requested.control_revision
+    )
+
+    # A paused job has freed the lane, as the claim logic already treats it.
+    retried = queue.retry_failed(failed.id)
+
+    assert retried.state is JobState.MUXING

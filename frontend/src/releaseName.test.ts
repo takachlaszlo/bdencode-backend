@@ -4,6 +4,7 @@ import {
   buildFitName,
   buildReleaseName,
   buildRemuxName,
+  fittedReleaseAudio,
   isLossyAudio,
   plannedDynamicRange,
   releaseAudio,
@@ -208,6 +209,17 @@ describe("Hungarian remux names and fitted releases", () => {
     };
     expect(buildFitName({ ...input, style: "hungarian" })).toBe("The.Last.Whale.Singer.2025.1080p.BluRay.DDP5.1.x264.HUN-TAG");
     expect(buildFitName({ ...input, style: "aither" })).toBe("The.Last.Whale.Singer.2025.1080p.BluRay.DDP5.1.x264-TAG");
+  });
+
+  it("counts external dubs in an encode's and a remux's name too", () => {
+    expect(buildReleaseName({
+      base: "Movie.2020", encoder: "x264", style: "hungarian",
+      audio: [audio("DDP", 6, "en"), ...fittedReleaseAudio(["hun"])], dynamicRange: ["SDR"], tag: "TAG",
+    })).toBe("Movie.2020.1080p.BluRay.DDP5.1.x264.HUN-TAG");
+    expect(buildRemuxName({
+      base: "Film.2020", uhd: false, video: video1080, videoCodec: "h264",
+      audio: [audio("DTSHDMA", 6, "fr"), ...fittedReleaseAudio(["eng"])], dynamicRange: ["SDR"], tag: "TAG",
+    })).toBe("Film.2020.1080p.BluRay.REMUX.Dual-Audio.AVC.DTS-HD.MA.5.1-TAG");
   });
 
   it("names a fitted remux by the remux scheme", () => {

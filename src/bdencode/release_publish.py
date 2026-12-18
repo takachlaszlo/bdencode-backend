@@ -28,6 +28,8 @@ from .config import ConfigurationError
 from .db import StateConflictError
 from .qbittorrent import CATEGORY, QbittorrentClient, QbittorrentError
 from .release.models import ReleasePreparationState
+from .release.package import sanitize_release_text
+from .release_naming import dynamic_range_tags
 from .release_service import ReleaseServiceError
 from .release_store import ReleasePreparation
 from .secrets import SecretUnavailable, read_secret
@@ -43,6 +45,8 @@ PICTURE_TIMEOUT = 180
 STREAM_PROBE_TIMEOUT = 300
 _RELEASE_TAG = re.compile(r"-([A-Za-z0-9][A-Za-z0-9_.]*)$")
 _IMDB_ID = re.compile(r"tt\d{7,10}")
+# [img] or [img=...]; not [imgw] or other tags that merely start alike.
+_PICTURE_TAG = re.compile(r"\[img[=\]]", re.I)
 
 
 class ReleasePublishError(ReleaseServiceError):
@@ -92,8 +96,8 @@ class _Stage:
 
 
 def dynamic_range_of(release_name: str) -> tuple[str, ...]:
-    tokens = set(release_name.split("."))
-    return tuple(token for token in ("DV", "HDR10+", "HDR", "HLG") if token in tokens)
+    # The naming grammar's table: the Hungarian scheme writes HDR10Plus, others DoVi.
+    return dynamic_range_tags(release_name)
 
 
 def _film_name(title: str, release_name: str, *, remux: bool) -> str:
@@ -106,11 +110,12 @@ def _film_name(title: str, release_name: str, *, remux: bool) -> str:
         parts.append("UHD BluRay")
     if remux:
         parts.append("REMUX")
-    if "DV" in tokens:
+    dynamic = dynamic_range_of(release_name)
+    if "DV" in dynamic:
         parts.append("DV")
-    if "HDR10+" in tokens:
+    if "HDR10+" in dynamic:
         parts.append("HDR10+")
-    elif "HDR" in tokens:
+    elif "HDR" in dynamic:
         parts.append("HDR")
     return " ".join(part for part in parts if part)
 
@@ -184,10 +189,12 @@ class ReleasePublisher:
         settings = load_settings(settings_path(self.service.settings.state_root))
         if not settings.qbittorrent_url:
             return None
-        try:
-            password = self._secret(QBITTORRENT_PASSWORD)
-        except SecretUnavailable:
-            password = ""
+        password = ""
+        if settings.password_allowed():
+            try:
+                password = self._secret(QBITTORRENT_PASSWORD)
+            except SecretUnavailable:
+                pass
         return self._qbittorrent_factory(
             settings.qbittorrent_url,
             username=settings.qbittorrent_username,
@@ -442,6 +449,10 @@ class ReleasePublisher:
                 client.close()
         if not metadata.imdb_id:
             raise ReleasePublishError("nCore needs the film's IMDb id in the release plan")
+        film_name = _film_name(metadata.title, name, remux=self._is_remux(record))
+        # nCore lists an own film under its spaced name; after an unclear upload
+        # the name that was sent is in the receipt, so adopt_upload can find it.
+        sent = str((record.publication_receipt or {}).get("name") or "")
         client = self._ncore()
         try:
             token = client.upload_token()
@@ -450,11 +461,16 @@ class ReleasePublisher:
                 token,
                 {
                     "tipus": category,
-                    "torrent_nev": _film_name(metadata.title, name, remux=self._is_remux(record)),
+                    "torrent_nev": film_name,
                     "eredeti": "nem",
                 },
             )
-            return client.search(imdb_id=metadata.imdb_id, release_name=name), notice or None
+            matches = client.search(
+                imdb_id=metadata.imdb_id,
+                release_name=name,
+                also_named=tuple(item for item in (film_name, sent) if item),
+            )
+            return matches, notice or None
         finally:
             client.close()
 
@@ -525,6 +541,10 @@ class ReleasePublisher:
             path = comparison / name
             if path.is_file() and not path.is_symlink():
                 text = path.read_text(encoding="utf-8").strip()
+                # An Aither-profile job writes its comparison into comparison.bbcode
+                # already: the Aither copy would show it twice.
+                if name == "comparison-aither.bbcode" and any("[comparison=" in part.casefold() for part in parts):
+                    continue
                 if text:
                     parts.append(text)
         return "\n\n".join(parts)
@@ -568,7 +588,7 @@ class ReleasePublisher:
             problems.append("Aither needs the film's TMDB id")
         if not re.search(r"(?im)^Unique ID\s*:", mediainfo):
             problems.append("the MediaInfo has no Unique ID, Aither refuses that")
-        if "[img" not in description:
+        if not _PICTURE_TAG.search(description):
             problems.append("the description has no pictures: upload the screenshots first")
         if not any(language in {"en", "eng"} for language in languages):
             problems.append("Aither needs English audio or subtitles")
@@ -696,7 +716,7 @@ class ReleasePublisher:
             expected_version=request.expected_version,
             values={"error": None},
         )
-        self._background(lambda: self._publish(publishing, prepared))
+        self._background(lambda: self._publish(publishing, prepared, name=request.name))
         return publishing
 
     def _prepare_aither(
@@ -706,7 +726,7 @@ class ReleasePublisher:
         mediainfo = self.service._release_text(record)[0]
         if metadata.tmdb_id is None:
             raise ReleasePublishError("Aither needs the film's TMDB id")
-        if "[img" not in request.description:
+        if not _PICTURE_TAG.search(request.description):
             raise ReleasePublishError("the description has no pictures")
         fields = aither.upload_fields(
             name=request.name,
@@ -796,7 +816,10 @@ class ReleasePublisher:
                 notice = client.banned_notice(token, fields)
                 if notice:
                     return UploadResult(rejected=True, errors=(f"nCore's ban list: {notice}",)), None
-                wanted = client.search(imdb_id=None, release_name=metadata.release_name)
+                # The form's name is the one nCore will list, not the dotted one.
+                wanted = client.search(
+                    imdb_id=None, release_name=metadata.release_name, also_named=(request.name,)
+                )
                 if any(item.exact for item in wanted):
                     return UploadResult(rejected=True, errors=("this exact name appeared on nCore meanwhile",)), None
                 result = client.upload(fields, files)
@@ -811,20 +834,18 @@ class ReleasePublisher:
         return send
 
     def _techinfo(self, root: Path, names: tuple[str, ...]) -> str:
-        """MediaInfo of every file of the torrent, with relative names only."""
+        """MediaInfo of every file of the torrent, with relative names only.
+
+        Cleaned like the Aither MediaInfo: a tag or title may hold a private
+        path or a credential, not only the ``Complete name`` line.
+        """
 
         reports: list[str] = []
         for name in names:
             completed = self.service.runner.capture(
                 ["mediainfo", str(root / name)], timeout=STREAM_PROBE_TIMEOUT, check=True
             )
-            reports.append(
-                re.sub(
-                    r"(?m)^(Complete name\s*:\s*).*$",
-                    lambda found: found.group(1) + name,
-                    completed.stdout,
-                ).rstrip()
-            )
+            reports.append(sanitize_release_text(completed.stdout, payload_filename=name).rstrip())
         return "\n\n\n".join(reports) + "\n"
 
     def _pictures(self, record: ReleasePreparation, payload: Path, root: Path) -> list[Path]:
@@ -853,6 +874,8 @@ class ReleasePublisher:
         self,
         record: ReleasePreparation,
         send: Callable[[], tuple[UploadResult, bytes | None]],
+        *,
+        name: str = "",
     ) -> None:
         tracker = record.profile_id
         try:
@@ -874,7 +897,7 @@ class ReleasePublisher:
                 expected_version=record.version,
                 values={
                     "error": f"the upload ended unclearly: {_safe_reason(exc)}. Look at {tracker} before trying again.",
-                    "publication_receipt_json": {"outcome": "UNKNOWN", "tracker": tracker},
+                    "publication_receipt_json": {"outcome": "UNKNOWN", "tracker": tracker, "name": name},
                 },
             )
             return
@@ -900,7 +923,7 @@ class ReleasePublisher:
                 expected_version=record.version,
                 values={
                     "error": f"{'; '.join(result.errors)}. Look at {tracker} before trying again.",
-                    "publication_receipt_json": {"outcome": "UNKNOWN", "tracker": tracker},
+                    "publication_receipt_json": {"outcome": "UNKNOWN", "tracker": tracker, "name": name},
                 },
             )
             return

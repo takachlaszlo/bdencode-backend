@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import bdencode.worker as worker_module
+from bdencode.ffmpeg_filter import parse_filter_option_value
 from bdencode.api import create_app
 from bdencode.config import Settings
 from bdencode.db import Database
@@ -1059,11 +1060,11 @@ class FakeRunner:
             graph = next(item for item in command if "ssim=stats_file=" in item)
             matches = re.findall(r"(?:ssim|psnr)=stats_file=([^\[]+)", graph)
             self._write(
-                Path(matches[0].replace("\\:", ":")),
+                Path(parse_filter_option_value(matches[0])),
                 "n:1 Y:0.990 U:0.995 V:0.994 All:0.991 (20.0)\n",
             )
             self._write(
-                Path(matches[1].replace("\\:", ":")),
+                Path(parse_filter_option_value(matches[1])),
                 "n:1 mse_avg:1.0 psnr_avg:44.0 psnr_y:43.0 psnr_u:46.0 psnr_v:45.0\n",
             )
         elif (
@@ -1101,7 +1102,7 @@ class FakeRunner:
         elif any("ssim=stats_file=" in item for item in final):
             graph = next(item for item in final if "ssim=stats_file=" in item)
             for raw in re.findall(r"(?:ssim|psnr)=stats_file=([^\[]+)", graph):
-                self._write(Path(raw.replace("\\:", ":")), "n:1 mock-metric\n")
+                self._write(Path(parse_filter_option_value(raw)), "n:1 mock-metric\n")
         elif final[-1] != "-":
             output = Path(final[-1])
             self._write(output, _png() if output.suffix == ".png" else b"mock-video")

@@ -41,6 +41,7 @@ A BDEncode egy kész Blu-ray-mappából (a lemez `BDMV` mappájából) vagy egy 
 - minden képkockát ellenőriz, és mérőszámokkal (SSIM, PSNR, VMAF) igazolja a minőséget;
 - összehasonlító (comparison) képeket készít a forrásról és a kódolásról, és kérésre feltölti őket egy képtárhelyre;
 - az Aither és az nCore szabályai szerint rendezi a sávokat, javasol kiadásnevet, és release-csomagot készít;
+- Aitherre és nCore-ra torrentet készít, dupe checket futtat, feltölt, és qBittorrentben seedel; minden lépést te indítasz (lásd [docs/RELEASE_4_0.md](docs/RELEASE_4_0.md));
 - érintetlen remuxot készít a lemezből, az Aither REMUX útmutatója szerint;
 - más forrásból (például PAL DVD-ről) hangot és SRT-feliratot illeszt encode-ba, remuxba vagy kész fájlra, eltérő sebesség és vágás mellett is, a kép alapján mérve (lásd [docs/EXTERNAL_SOURCES.md](docs/EXTERNAL_SOURCES.md));
 - egyszerre egy kódolás fut, de közben a következő lemezeket már előkészítheted.
@@ -48,7 +49,8 @@ A BDEncode egy kész Blu-ray-mappából (a lemez `BDMV` mappájából) vagy egy 
 **Amit nem csinál:**
 
 - **nem töri fel a lemez másolásvédelmét**: egy már kicsomagolt, `BDMV` mappát tartalmazó lemezmappát vagy egy lemezről készült, újrakódolás nélküli remux MKV-t (például MakeMKV-ből) vár (ISO-fájlt és streaming eredetű MKV-t nem);
-- Aitherre és nCore-ra torrentet készít, feltölt és qBittorrentben seedel, de csak akkor, ha lépésenként te indítod (lásd [docs/RELEASE_4_0.md](docs/RELEASE_4_0.md));
+- más trackerre nem készít torrentet és nem tölt fel: ott csak a release-csomag és (beállított végpont esetén) a dupe check marad;
+- magától semmit nem tölt fel: kódolás után nincs automatikus feltöltés;
 - nem kezeli a 3D-t;
 - nem kódol GPU-val (a videókódolás mindig CPU-n fut; ha van NVIDIA GPU, a crop-keresés gyorsabb).
 
@@ -536,7 +538,7 @@ A mappában találod az MKV-t, és mellette a MediaInfót, a BBCode-ot és az ö
 
 ### 10.5. Release-csomag (nem kötelező)
 
-A kész munka oldalán a **Release előkészítése** panel összeállítja a feltöltéshez szükséges anyagokat: NFO, BBCode-leírás, MediaInfo, ellenőrzött képek, ellenőrzőösszegek. A torrentet a kész MKV-ból a tracker szabályai szerint te készíted el, és te töltöd fel.
+A kész munka oldalán a **Release előkészítése** panel összeállítja a feltöltéshez szükséges anyagokat: NFO, BBCode-leírás, MediaInfo, ellenőrzött képek, ellenőrzőösszegek. Az `aither` és az `ncore` profilnál a csomag után megjelenik a **Feltöltés** kártya: innen lépésenként készítheted el a torrentet, futtathatod a dupe checket, töltheted fel a kiadást, és adhatod át seedelésre a qBittorrentnek (lásd [docs/RELEASE_4_0.md](docs/RELEASE_4_0.md)). Más profilnál a torrentet a kész MKV-ból a tracker szabályai szerint te készíted el, és te töltöd fel.
 
 ### 10.6. Hang és felirat más forrásból
 

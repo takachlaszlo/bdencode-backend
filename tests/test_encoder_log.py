@@ -116,3 +116,18 @@ def test_the_page_reads_the_log_and_can_download_it(api) -> None:
     assert 'filename="x264-encode-log.txt"' in download.headers["content-disposition"]
     assert "Avg QP:14.68" in download.text and "/home/accofil" not in download.text
     assert client.get("/api/v1/jobs/no-such-job/encoder-log").status_code == 404
+
+
+def test_the_closing_statistics_survive_a_cut_log(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    warnings = "".join(
+        f"[libx265 @ 0x1] x265 [warning]: frame {index} slow\n" for index in range(12_000)
+    )
+    (logs / "video-encode.log").write_text(RAW.replace(PROGRESS_BLOCK * 50, warnings), encoding="utf-8")
+
+    log = read_encoder_log(tmp_path)
+
+    assert log["truncated"] is True
+    assert log["finished"] is True
+    assert any("kb/s:20466.49" in line for line in log["summary"])

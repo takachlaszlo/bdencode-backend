@@ -283,10 +283,11 @@ def flac_sample_format(source_bit_depth: int | None) -> str | None:
         return None
     if source_bit_depth == 16:
         return "s16"
-    if source_bit_depth == 24:
+    # 20-bit LPCM / DTS-HD MA decodes to s32 as well; FLAC keeps every bit.
+    if source_bit_depth in (20, 24):
         return "s32"
     raise ValueError(
-        "FLAC source bit depth must be confirmed as 16 or 24 bits; "
+        "FLAC source bit depth must be confirmed as 16, 20 or 24 bits; "
         f"got {source_bit_depth}"
     )
 

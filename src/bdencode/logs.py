@@ -8,7 +8,9 @@ from typing import Iterable, Mapping, Sequence
 
 
 _SENSITIVE_PATTERNS = (
-    re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer\s+)?\S+"),
+    # The scheme word is kept out of the match's start so "Basic <b64>" or
+    # "Token <x>" never leave the credential itself behind.
+    re.compile(r"(?i)(authorization\s*[:=]\s*)(?:(?:bearer|basic|token|digest)\s+)?\S+"),
     re.compile(
         r"(?i)((?:api[_-]?key|token|password|secret|userhash|credential)\s*[:=]\s*)\S+"
     ),

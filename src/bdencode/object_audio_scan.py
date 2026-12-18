@@ -59,6 +59,20 @@ def _with_object_audio(playlist: PlaylistCandidate, pids: frozenset[int]) -> Pla
     )
 
 
+def _clip_path(disc_root: Path, clip: str) -> Path:
+    """The clip's file; some discs (and copies of them) name it in upper case."""
+
+    stream = disc_root / "BDMV" / "STREAM"
+    lower = stream / f"{clip}.m2ts"
+    upper = stream / f"{clip}.M2TS"
+    # The name as it is on disk: a case-insensitive file system finds either.
+    try:
+        names = {item.name for item in stream.iterdir()}
+    except OSError:
+        return lower
+    return upper if lower.name not in names and upper.name in names else lower
+
+
 def detect_object_audio(
     scan: DiscScan,
     disc_root: Path,
@@ -85,12 +99,13 @@ def detect_object_audio(
         if not carrying or not playlist.segments or playlist.duration_seconds < longest * 0.5:
             updated.append(playlist)
             continue
-        clip = playlist.segments[0].clip_id
+        # The first clip is often a short silent logo; the longest one is the film.
+        clip = max(playlist.segments, key=lambda segment: segment.duration_seconds).clip_id
         if clip not in answers:
             report = work / f"mediainfo-{clip}.json"
             try:
                 run(
-                    [mediainfo, "--Output=JSON", str(disc_root / "BDMV" / "STREAM" / f"{clip}.m2ts")],
+                    [mediainfo, "--Output=JSON", str(_clip_path(disc_root, clip))],
                     cwd=work,
                     stdout_path=report,
                     stderr_path=logs / "object-audio-probe.log",

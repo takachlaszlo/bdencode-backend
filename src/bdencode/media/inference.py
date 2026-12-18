@@ -66,6 +66,8 @@ _ISO1_TO_ISO2T = {
     "ur": "urd",
     "vi": "vie",
     "zh": "zho",
+    # Whisper names Cantonese with its 639-3 code; it has no two-letter one.
+    "yue": "yue",
 }
 
 

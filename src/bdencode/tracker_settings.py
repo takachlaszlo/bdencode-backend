@@ -41,6 +41,18 @@ class TrackerSettings(BaseModel):
     schema_version: Literal[1] = 1
     qbittorrent_url: str = Field(default="", max_length=200)
     qbittorrent_username: str = Field(default="", max_length=120)
+    # Only in a request: the password for a new address goes to the credential
+    # helper with it.  Never written to the settings file.
+    qbittorrent_password: str | None = Field(default=None, max_length=200, exclude=True, repr=False)
+    # The address the stored password was given for.  None (a file from before
+    # 4.3.14) means the current address.  After the address changes, the old
+    # password goes to the helper for deletion, which takes a restart; until
+    # then this mismatch keeps it from being sent to the new host.
+    qbittorrent_password_for: str | None = Field(default=None, max_length=200)
+
+    def password_allowed(self) -> bool:
+        bound = self.qbittorrent_password_for
+        return bound is None or bound.casefold() == self.qbittorrent_url.casefold()
 
     @field_validator("qbittorrent_url")
     @classmethod
@@ -132,7 +144,8 @@ def tracker_status(
         "qbittorrent": {
             "url": settings.qbittorrent_url,
             "username": settings.qbittorrent_username,
-            "password_set": configured["qbittorrent"],
+            # One withheld from a new address counts as unset.
+            "password_set": configured["qbittorrent"] and settings.password_allowed(),
             "configured": bool(settings.qbittorrent_url),
         },
         "key_management": key_management_view(environment),

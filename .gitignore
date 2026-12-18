@@ -22,3 +22,6 @@ jobs/
 completed/
 cache/
 updates/
+release-kits/
+seeding/
+native/bdencode-libbluray-scan

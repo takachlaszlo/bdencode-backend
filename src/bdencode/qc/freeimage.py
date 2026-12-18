@@ -59,6 +59,8 @@ class FreeimageClient:
                 raise ImageUploadError(
                     "Freeimage credential is not configured",
                     provider=self.provider_name,
+                    # Nothing was sent, so the next host may try (as ImgBB does).
+                    allow_fallback=True,
                 ) from exc
             data["key"] = key
             try:

@@ -46,3 +46,8 @@ def test_music_or_conflicting_samples_require_review() -> None:
     assert no_speech.needs_review and no_speech.iso639_2t is None
     conflict = language_consensus([_sample("en"), _sample("de"), _sample("fr")])
     assert conflict.needs_review and conflict.iso639_2t is None
+
+
+def test_whisper_cantonese_is_not_dropped() -> None:
+    result = language_consensus([_sample("yue"), _sample("yue"), _sample("yue")])
+    assert result.iso639_2t == "yue"

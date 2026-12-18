@@ -51,18 +51,21 @@ export function EvaluationCard({ job }: { job: Job }) {
     retry: false,
   });
   const evaluate = useMutation({
-    mutationFn: (useAi: boolean) => api.evaluateJob(job.id, useAi),
-    onSuccess: (data) => queryClient.setQueryData(["evaluation", job.id], data),
+    // The job id travels with the request, so a late answer lands on its own job.
+    mutationFn: ({ jobId, useAi }: { jobId: string; useAi: boolean }) => api.evaluateJob(jobId, useAi),
+    onSuccess: (data, { jobId }) => queryClient.setQueryData(["evaluation", jobId], data),
   });
-  const autoStarted = useRef(false);
+  // The job whose first visit already asked the AI.
+  const autoStarted = useRef<string | null>(null);
   const data = query.data;
   useEffect(() => {
     // With an AI key the first visit asks the AI once; the answer is saved.
-    if (data && data.ai_available && !data.ai_attempted && data.source === "deterministic" && !autoStarted.current) {
-      autoStarted.current = true;
-      evaluate.mutate(true);
+    if (data && data.ai_available && !data.ai_attempted && data.source === "deterministic" && autoStarted.current !== job.id) {
+      autoStarted.current = job.id;
+      evaluate.mutate({ jobId: job.id, useAi: true });
     }
-  }, [data, evaluate]);
+  }, [data, evaluate, job.id]);
+  const evaluating = (useAi: boolean) => evaluate.isPending && evaluate.variables?.useAi === useAi && evaluate.variables.jobId === job.id;
 
   if (job.state !== "COMPLETED") return null;
   if (query.isError) {
@@ -85,11 +88,11 @@ export function EvaluationCard({ job }: { job: Job }) {
           </div>
         </div>
         <div className="evaluation-card__actions">
-          {data.ai_available && <Button variant="secondary" icon={<Sparkles size={16} />} loading={evaluate.isPending && evaluate.variables === true} disabled={evaluate.isPending} onClick={() => evaluate.mutate(true)}>{t("Újraértékelés AI-val", "Re-evaluate with AI")}</Button>}
-          <Button variant="ghost" icon={<RefreshCw size={16} />} loading={evaluate.isPending && evaluate.variables === false} disabled={evaluate.isPending} onClick={() => evaluate.mutate(false)}>{t("Szabályalapú értékelés", "Rule-based evaluation")}</Button>
+          {data.ai_available && <Button variant="secondary" icon={<Sparkles size={16} />} loading={evaluating(true)} disabled={evaluate.isPending} onClick={() => evaluate.mutate({ jobId: job.id, useAi: true })}>{t("Újraértékelés AI-val", "Re-evaluate with AI")}</Button>}
+          <Button variant="ghost" icon={<RefreshCw size={16} />} loading={evaluating(false)} disabled={evaluate.isPending} onClick={() => evaluate.mutate({ jobId: job.id, useAi: false })}>{t("Szabályalapú értékelés", "Rule-based evaluation")}</Button>
         </div>
       </div>
-      {evaluate.isPending && evaluate.variables === true && <Notice tone="info" title={t("Az AI értékel…", "The AI is evaluating…")}>{t("Ez fél percig is eltarthat.", "This can take half a minute.")}</Notice>}
+      {evaluating(true) && <Notice tone="info" title={t("Az AI értékel…", "The AI is evaluating…")}>{t("Ez fél percig is eltarthat.", "This can take half a minute.")}</Notice>}
       <p className="evaluation-card__summary">{pick(data.summary)}</p>
       <dl className="operator-review__facts">
         <div><dt>VMAF</dt><dd>{number(facts.vmaf.mean, 2)} · 1% low {number(facts.vmaf.one_percent_low, 2)}</dd></div>

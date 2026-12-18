@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeJob } from "./test/fixtures";
-import { formatEventMessage, formatStatusMessage, formatWorkerError, isFastComparisonTimeoutReview, stageProgress, suggestedOutputName } from "./utils";
+import { formatEventMessage, formatStatusMessage, formatWorkerError, isFastComparisonTimeoutReview, isHttpUrl, stageProgress, suggestedOutputName } from "./utils";
 
 describe("formatEventMessage", () => {
   it("localizes historical worker messages", () => {
@@ -129,5 +129,17 @@ describe("suggestedOutputName", () => {
       .toBe("Amsterdamned.II.2025.1080p.BluRay.x264");
     expect(suggestedOutputName("Example Movie 2026 UHD REMUX", "x265"))
       .toBe("Example.Movie.2026.2160p.UHD.BluRay.x265");
+  });
+});
+
+describe("isHttpUrl", () => {
+  it("accepts only http and https addresses", () => {
+    expect(isHttpUrl("https://aither.cc/torrents/1")).toBe(true);
+    expect(isHttpUrl("http://127.0.0.1:8080")).toBe(true);
+    expect(isHttpUrl("javascript:alert(1)")).toBe(false);
+    expect(isHttpUrl("data:text/html,x")).toBe(false);
+    expect(isHttpUrl("/relative")).toBe(false);
+    expect(isHttpUrl("")).toBe(false);
+    expect(isHttpUrl(null)).toBe(false);
   });
 });

@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from bdencode.ffmpeg_filter import filter_option_value
+
 MIN_DURATION = 5.0
 MAX_DURATION = 30.0
 DEFAULT_DURATION = 20.0
@@ -135,13 +137,6 @@ def preview_command(
     return command
 
 
-def _filter_path(path: Path) -> str:
-    """A path as one value inside an FFmpeg filter graph."""
-
-    text = str(path).replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
-    return text.replace("[", "\\[").replace("]", "\\]").replace(",", "\\,")
-
-
 FIT_AUDIO_MODES = ("fitted", "original", "both")
 
 
@@ -172,7 +167,7 @@ def fit_excerpt_command(
     if subtitle is not None:
         # The filter counts from the file's start; the input seek resets the clock.
         video = (
-            f"setpts=PTS+{start}/TB,subtitles=filename='{_filter_path(subtitle)}':charenc=UTF-8,"
+            f"setpts=PTS+{start}/TB,subtitles=filename={filter_option_value(subtitle)}:charenc=UTF-8,"
             f"setpts=PTS-{start}/TB,{video}"
         )
     graph = [f"[0:v:0]{video}[v]"]

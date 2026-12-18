@@ -37,7 +37,8 @@ RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
 ReadWritePaths=@DATA_ROOT@/state @DATA_ROOT@/jobs @DATA_ROOT@/completed @DATA_ROOT@/release-kits @DATA_ROOT@/seeding @DATA_ROOT@/cache @DATA_ROOT@/updates
-ReadOnlyPaths="@SOURCE_ROOT@"
+# "-": an unplugged source drive must not keep the whole service from starting.
+ReadOnlyPaths=-"@SOURCE_ROOT@"
 
 [Install]
 WantedBy=multi-user.target
