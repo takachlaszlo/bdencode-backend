@@ -354,12 +354,171 @@ def parse_ffprobe_frames(
     return frames
 
 
+def _wrap_signed_offset(value: Decimal, period: Decimal) -> Decimal:
+    half = period / Decimal(2)
+    remainder = value % period
+    if remainder > half:
+        remainder -= period
+    return remainder
+
+
+def _segment_origin_shifts(
+    values: Sequence[tuple[Decimal, Mapping[str, Any]]],
+    *,
+    pts_origin: Decimal,
+    frame_duration: Decimal,
+    pts_tolerance: Decimal,
+    joins: Sequence[Decimal],
+) -> list[Decimal]:
+    """Return a constant sub-frame origin shift per sampled frame after clip joins.
+
+    A multi-clip Blu-ray remux can step a few milliseconds short at a verified
+    clip boundary without losing or duplicating frames.  Within each sampled
+    window after a join, every frame must still sit on one CFR grid within
+    ``pts_tolerance``, and windows inside the same inter-join segment must share
+    the same shift within ``pts_tolerance``.
+    """
+
+    def join_index(pts: Decimal) -> int:
+        return sum(1 for join in joins if pts >= join - Decimal("0.5"))
+
+    # Group adjacent samples by join segment and sampling gap (> 0.5 s).
+    groups: list[tuple[int, list[int]]] = []
+    for pos, (pts, _item) in enumerate(values):
+        segment = join_index(pts)
+        if (
+            groups
+            and groups[-1][0] == segment
+            and pts - values[groups[-1][1][-1]][0] <= Decimal("0.5")
+        ):
+            groups[-1][1].append(pos)
+        else:
+            groups.append((segment, [pos]))
+
+    shifts = [Decimal(0)] * len(values)
+    segment_reference: dict[int, Decimal] = {}
+    for segment, indexes in groups:
+        if segment == 0:
+            continue
+        first_pts = values[indexes[0]][0]
+        base_residual = (first_pts - pts_origin) % frame_duration
+        relative = [
+            _wrap_signed_offset(
+                (values[pos][0] - pts_origin) - base_residual,
+                frame_duration,
+            )
+            for pos in indexes
+        ]
+        # Reject mixed/drifting windows whose residuals span more than the
+        # container rounding tolerance.
+        span = max(relative) - min(relative)
+        if span > pts_tolerance * Decimal(2):
+            continue
+        candidate = _wrap_signed_offset(
+            base_residual + (min(relative) + max(relative)) / Decimal(2),
+            frame_duration,
+        )
+        prior = segment_reference.get(segment)
+        if prior is not None:
+            if abs(_wrap_signed_offset(candidate - prior, frame_duration)) > pts_tolerance:
+                continue
+            candidate = prior
+        else:
+            segment_reference[segment] = candidate
+        for pos in indexes:
+            shifts[pos] = candidate
+    return shifts
+
+
+def align_shifted_source_frames_to_encoded(
+    source_frames: Sequence[FrameRecord],
+    encoded_frames: Sequence[FrameRecord],
+    info: VapourSynthInfo,
+    *,
+    pts_origin: Decimal,
+    pts_tolerance: Decimal = Decimal("0.001"),
+    first_join_seconds: Decimal | None = None,
+) -> tuple[list[FrameRecord], int]:
+    """Resolve ±1-frame ambiguity when a multi-clip PTS shift crosses half a frame.
+
+    When a multi-clip remux shifts timestamps by roughly half a frame (for
+    example ``-21.04 ms`` at ``24000/1001``), modular wrapping alone maps the
+    residual to ``+20.67 ms`` and shifts every post-join index by one frame.
+    Checking ``delta in (-1, 0, +1)`` against encoded I-frames locks the
+    post-join segment onto the exact same frame index.
+    """
+
+    has_shifted = any(
+        item.container_pts_seconds is not None
+        and abs(item.container_pts_seconds - (pts_origin + item.pts_seconds))
+        > pts_tolerance
+        for item in source_frames
+    )
+    if not has_shifted:
+        return list(source_frames), 0
+
+    encoded_i = {
+        item.presentation_index for item in encoded_frames if item.pict_type == "I"
+    }
+    if not encoded_i:
+        return list(source_frames), 0
+
+    def is_post_join(item: FrameRecord) -> bool:
+        if item.container_pts_seconds is None:
+            return False
+        if first_join_seconds is not None:
+            return item.container_pts_seconds >= first_join_seconds - Decimal("0.5")
+        return (
+            abs(item.container_pts_seconds - (pts_origin + item.pts_seconds))
+            > pts_tolerance
+        )
+
+    post_join_i = [
+        item.presentation_index
+        for item in source_frames
+        if is_post_join(item) and item.pict_type == "I"
+    ]
+    if not post_join_i:
+        return list(source_frames), 0
+
+    scores = {
+        delta: sum(1 for idx in post_join_i if (idx + delta) in encoded_i)
+        for delta in (-1, 0, 1)
+    }
+    best_delta = max(scores, key=lambda d: (scores[d], d == 0))
+    if best_delta == 0:
+        return list(source_frames), 0
+    if scores[best_delta] < 3 or scores[best_delta] < scores[0] * 3 + 3:
+        return list(source_frames), 0
+
+    adjusted: list[FrameRecord] = []
+    for item in source_frames:
+        if not is_post_join(item):
+            adjusted.append(item)
+            continue
+        new_index = item.presentation_index + best_delta
+        if not 0 <= new_index < info.frames:
+            return list(source_frames), 0
+        adjusted.append(
+            FrameRecord(
+                presentation_index=new_index,
+                pts_seconds=info.pts_for_frame(new_index),
+                pict_type=item.pict_type,
+                key_frame=item.key_frame,
+                coded_picture_number=item.coded_picture_number,
+                container_pts_seconds=item.container_pts_seconds,
+            )
+        )
+    return adjusted, best_delta
+
+
 def parse_sampled_ffprobe_frames(
     document: str | bytes | Mapping[str, Any],
     info: VapourSynthInfo,
     *,
     pts_origin: Decimal,
     pts_tolerance: Decimal = Decimal("0.001"),
+    clip_join_seconds: Sequence[Decimal] = (),
 ) -> list[FrameRecord]:
     """Map disjoint ffprobe samples back to global presentation indexes.
 
@@ -368,7 +527,10 @@ def parse_sampled_ffprobe_frames(
     zero. Matroska commonly rounds CFR timestamps to milliseconds;
     ``pts_tolerance`` permits that rounding while refusing shifted frames.
     Samples can contain duplicate frames due to keyframe seeking, which are
-    deduplicated by the recovered global index.
+    deduplicated by the recovered global index. When ``clip_join_seconds`` is
+    supplied for a verified multi-clip reference, a constant sub-frame offset
+    introduced at a clip join is permitted if every frame in each post-join
+    window and segment still sits on one strict CFR grid.
     """
 
     if not pts_origin.is_finite():
@@ -400,10 +562,25 @@ def parse_sampled_ffprobe_frames(
     if not values:
         raise FrameSelectionError("sampled ffprobe document contains no video frames")
 
+    joins = sorted(join for join in clip_join_seconds if join.is_finite() and join > 0)
+    frame_duration = Decimal(info.fps_denominator) / Decimal(info.fps_numerator)
+    shifts = (
+        _segment_origin_shifts(
+            values,
+            pts_origin=pts_origin,
+            frame_duration=frame_duration,
+            pts_tolerance=pts_tolerance,
+            joins=joins,
+        )
+        if joins
+        else [Decimal(0)] * len(values)
+    )
+
     by_index: dict[int, tuple[FrameRecord, Decimal]] = {}
-    for container_pts, item in values:
+    for (container_pts, item), origin_shift in zip(values, shifts):
+        effective_origin = pts_origin + origin_shift
         frame_position = (
-            (container_pts - pts_origin)
+            (container_pts - effective_origin)
             * Decimal(info.fps_numerator)
             / Decimal(info.fps_denominator)
         )
@@ -416,7 +593,7 @@ def parse_sampled_ffprobe_frames(
                 f"{presentation_index}"
             )
         normalized_pts = info.pts_for_frame(presentation_index)
-        expected_container_pts = pts_origin + normalized_pts
+        expected_container_pts = effective_origin + normalized_pts
         alignment_error = abs(container_pts - expected_container_pts)
         if alignment_error > pts_tolerance:
             raise FrameSelectionError(

@@ -37,6 +37,7 @@ from bdencode.qc.video import (
     parse_cropdetect,
     parse_ffmpeg_metric_stats,
     parse_ffprobe_frame_origin,
+    align_shifted_source_frames_to_encoded,
     parse_sampled_ffprobe_frames,
     select_frame_pairs_reducing_i,
     parse_vspipe_info,
@@ -211,6 +212,111 @@ def test_sampled_frame_parser_refuses_to_rebase_a_missing_opening_sample() -> No
     }
     with pytest.raises(FrameSelectionError, match="opening video frame"):
         parse_sampled_ffprobe_frames(document, info, pts_origin=Decimal("7.000"))
+
+
+def test_sampled_frame_parser_accepts_constant_post_join_subframe_shift() -> None:
+    info = VapourSynthInfo(frames=20000, fps_numerator=24000, fps_denominator=1001)
+    origin = Decimal("0.042")
+    frame_duration = Decimal(1001) / Decimal(24000)
+    # Match the real Svengali 2013 case: two joins at 26.026s and 33.909s
+    # shifted post-join container PTS by ~-21.04 ms (just past half a frame).
+    shift = Decimal("-0.021042")
+    frames: list[dict[str, str]] = [
+        {"best_effort_timestamp_time": f"{origin + i * frame_duration:.3f}", "pict_type": "I" if i == 0 else "P"}
+        for i in range(5)
+    ]
+    for base_index in (5009, 10000):
+        for offset in range(5):
+            idx = base_index + offset
+            pts = origin + shift + idx * frame_duration
+            frames.append(
+                {
+                    "best_effort_timestamp_time": f"{pts:.3f}",
+                    "pict_type": "I" if offset == 0 else "P",
+                }
+            )
+    parsed = parse_sampled_ffprobe_frames(
+        {"frames": frames},
+        info,
+        pts_origin=origin,
+        clip_join_seconds=(Decimal("26.026"), Decimal("33.908867")),
+    )
+    assert parsed[0].presentation_index == 0
+    # Without the encoded I-frame check, -21.04 ms wraps to +20.67 ms (-1 frame).
+    assert parsed[5].presentation_index == 5008
+    # Encoding has I-frames at the true indexes 5009, 10000 (plus extra I-frames).
+    encoded = [
+        FrameRecord(presentation_index=idx, pts_seconds=info.pts_for_frame(idx), pict_type="I")
+        for idx in (0, 5009, 10000, 12000, 15000)
+    ]
+    # Add one more post-join I-frame so best score strictly exceeds the threshold.
+    frames.append(
+        {
+            "best_effort_timestamp_time": f"{origin + shift + 12000 * frame_duration:.3f}",
+            "pict_type": "I",
+        }
+    )
+    parsed = parse_sampled_ffprobe_frames(
+        {"frames": frames},
+        info,
+        pts_origin=origin,
+        clip_join_seconds=(Decimal("26.026"), Decimal("33.908867")),
+    )
+    aligned, delta = align_shifted_source_frames_to_encoded(
+        parsed,
+        encoded,
+        info,
+        pts_origin=origin,
+        first_join_seconds=Decimal("26.026"),
+    )
+    assert delta == 1
+    assert aligned[0].presentation_index == 0
+    assert aligned[5].presentation_index == 5009
+    assert aligned[10].presentation_index == 10000
+    assert aligned[-1].presentation_index == 12000
+
+
+def test_sampled_frame_parser_rejects_drifting_post_join_windows() -> None:
+    info = VapourSynthInfo(frames=20000, fps_numerator=24000, fps_denominator=1001)
+    origin = Decimal("0.042")
+    frame_duration = Decimal(1001) / Decimal(24000)
+    frames = [
+        {"best_effort_timestamp_time": f"{origin + i * frame_duration:.3f}", "pict_type": "I" if i == 0 else "P"}
+        for i in range(4)
+    ]
+    # Window 1 shifted by -10 ms, window 2 shifted by -18 ms -> drift, must fail.
+    for idx in range(5000, 5004):
+        frames.append(
+            {"best_effort_timestamp_time": f"{origin + Decimal('-0.010') + idx * frame_duration:.3f}", "pict_type": "P"}
+        )
+    for idx in range(10000, 10004):
+        frames.append(
+            {"best_effort_timestamp_time": f"{origin + Decimal('-0.018') + idx * frame_duration:.3f}", "pict_type": "P"}
+        )
+    with pytest.raises(FrameSelectionError, match="does not align"):
+        parse_sampled_ffprobe_frames(
+            {"frames": frames},
+            info,
+            pts_origin=origin,
+            clip_join_seconds=(Decimal("26.026"),),
+        )
+
+
+def test_sampled_frame_parser_rejects_pre_join_shift_even_with_joins() -> None:
+    info = VapourSynthInfo(frames=20000, fps_numerator=24000, fps_denominator=1001)
+    origin = Decimal("0.042")
+    frame_duration = Decimal(1001) / Decimal(24000)
+    frames = [
+        {"best_effort_timestamp_time": f"{origin:.3f}", "pict_type": "I"},
+        {"best_effort_timestamp_time": f"{origin + Decimal('0.015') + 100 * frame_duration:.3f}", "pict_type": "P"},
+    ]
+    with pytest.raises(FrameSelectionError, match="does not align"):
+        parse_sampled_ffprobe_frames(
+            {"frames": frames},
+            info,
+            pts_origin=origin,
+            clip_join_seconds=(Decimal("26.026"),),
+        )
 
 
 def test_vapoursynth_reference_pts_comes_from_real_clip_info() -> None:
