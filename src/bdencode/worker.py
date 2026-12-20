@@ -10218,7 +10218,11 @@ class PipelineWorker:
                 return
             self._runner(paths).run(
                 ffprobe_sampled_frame_command(
-                    encoded_input, intervals, pts_origin=encoded_pts_origin
+                    encoded_input,
+                    intervals,
+                    pts_origin=encoded_pts_origin,
+                    max_fps=Decimal(reference_info.fps_numerator)
+                    / Decimal(reference_info.fps_denominator),
                 ),
                 cwd=paths.work,
                 stdout_path=encoded_probe,
@@ -10289,7 +10293,11 @@ class PipelineWorker:
                     return
                 self._runner(paths).run(
                     ffprobe_sampled_frame_command(
-                        paths.reference, intervals, pts_origin=source_pts_origin
+                        paths.reference,
+                        intervals,
+                        pts_origin=source_pts_origin,
+                        max_fps=Decimal(reference_info.fps_numerator)
+                        / Decimal(reference_info.fps_denominator),
                     ),
                     cwd=paths.work,
                     stdout_path=source_probe,

@@ -161,6 +161,7 @@ class FrameProbeInterval:
         pts_origin: Decimal,
         *,
         decode_preroll_seconds: Decimal = Decimal(0),
+        max_fps: Decimal | None = None,
     ) -> str:
         """Render an absolute interval with optional decoder-safe GOP preroll.
 
@@ -169,6 +170,11 @@ class FrameProbeInterval:
         without its references. Seeking at least one maximum GOP earlier lets
         the demuxer land on an earlier keyframe and warms the decoder before
         the actual evidence window.
+
+        When ``max_fps`` is supplied, emit a packet-count end bound
+        (``start%+#N``) instead of a timestamp end bound (``start%end``): on
+        VC-1 Matroska references FFprobe ignores timestamp end bounds and keeps
+        decoding toward EOF.
         """
 
         if not pts_origin.is_finite():
@@ -178,6 +184,11 @@ class FrameProbeInterval:
         normalized_start = max(Decimal(0), self.start_seconds - decode_preroll_seconds)
         start = pts_origin + normalized_start
         end = pts_origin + self.end_seconds
+        if max_fps is not None:
+            if not max_fps.is_finite() or max_fps <= 0:
+                raise ValueError("max_fps must be finite and positive")
+            packet_count = max(24, math.ceil((end - start) * max_fps) + 24)
+            return f"{_format_decimal(start)}%+#{packet_count}"
         return f"{_format_decimal(start)}%{_format_decimal(end)}"
 
 
@@ -196,7 +207,7 @@ def vspipe_info_command(script: Path, *, vspipe: str = "vspipe") -> list[str]:
 
 
 def ffprobe_frame_origin_command(path: Path, *, ffprobe: str = "ffprobe") -> list[str]:
-    """Decode only the opening second to establish the real video PTS origin."""
+    """Decode only the opening ~24 packets to establish the real video PTS origin."""
 
     return [
         ffprobe,
@@ -205,7 +216,7 @@ def ffprobe_frame_origin_command(path: Path, *, ffprobe: str = "ffprobe") -> lis
         "-select_streams",
         "v:0",
         "-read_intervals",
-        "%+1",
+        "%+#24",
         "-show_frames",
         "-show_entries",
         "frame=media_type,best_effort_timestamp_time,pts_time",
@@ -1022,6 +1033,7 @@ def ffprobe_sampled_frame_command(
     *,
     pts_origin: Decimal,
     decode_preroll_seconds: Decimal = DEFAULT_KEYFRAME_PREROLL_SECONDS,
+    max_fps: Decimal | None = None,
     ffprobe: str = "ffprobe",
 ) -> list[str]:
     """Probe bounded windows after warming the decoder from an earlier GOP."""
@@ -1043,7 +1055,9 @@ def ffprobe_sampled_frame_command(
         "-read_intervals",
         ",".join(
             item.ffprobe_value(
-                pts_origin, decode_preroll_seconds=decode_preroll_seconds
+                pts_origin,
+                decode_preroll_seconds=decode_preroll_seconds,
+                max_fps=max_fps,
             )
             for item in ordered
         ),
