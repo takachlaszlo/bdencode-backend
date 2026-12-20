@@ -138,7 +138,7 @@ def test_sampled_ffprobe_command_never_requests_an_unbounded_scan() -> None:
 
 def test_opening_origin_probe_is_bounded_and_accepts_nonzero_or_negative_pts() -> None:
     command = ffprobe_frame_origin_command(Path("encode.mkv"))
-    assert command[command.index("-read_intervals") + 1] == "%+1"
+    assert command[command.index("-read_intervals") + 1] == "%+#24"
     assert parse_ffprobe_frame_origin(
         {
             "frames": [
@@ -151,6 +151,18 @@ def test_opening_origin_probe_is_bounded_and_accepts_nonzero_or_negative_pts() -
     assert parse_ffprobe_frame_origin(
         {"frames": [{"media_type": "video", "pts_time": "-0.250"}]}
     ) == Decimal("-0.250")
+
+
+def test_ffprobe_sampled_frame_command_supports_packet_count_bound() -> None:
+    intervals = [FrameProbeInterval(Decimal(100), Decimal(10))]
+    command = ffprobe_sampled_frame_command(
+        Path("reference.mkv"),
+        intervals,
+        pts_origin=Decimal("0.042"),
+        decode_preroll_seconds=Decimal(0),
+        max_fps=Decimal("24"),
+    )
+    assert command[command.index("-read_intervals") + 1] == "100.042%+#264"
 
 
 def test_sampled_frame_parser_recovers_global_indexes_and_deduplicates() -> None:
