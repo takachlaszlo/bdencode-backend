@@ -1205,6 +1205,9 @@ def parse_audio_probe(document: Path | str | bytes | Mapping[str, Any]) -> Audio
     )
 
 
+_MAX_UNTIMED_PACKET_RUN = 16
+
+
 def _packet_tail_duration(
     raw: Mapping[str, Any], stream: Mapping[str, Any]
 ) -> tuple[Decimal | None, Decimal | None, int | None]:
@@ -1231,6 +1234,7 @@ def _packet_tail_duration(
     first_pts: Decimal | None = None
     last_end: Decimal | None = None
     fallback_duration: Decimal | None = None
+    untimed_run = 0
     for index, packet in enumerate(packets_value):
         if not isinstance(packet, Mapping):
             raise ValueError(f"audio packet {index} is malformed")
@@ -1244,6 +1248,13 @@ def _packet_tail_duration(
         pts = _decimal_or_none(packet.get("pts_time"))
         if pts is None:
             pts = _decimal_or_none(packet.get("dts_time"))
+        if pts is None and 0 < index < len(packets_value) - 1:
+            # Matroska lacing can leave a packet inside a TrueHD track without
+            # a timestamp; its timed neighbours already bound the tail.
+            untimed_run += 1
+            if untimed_run <= _MAX_UNTIMED_PACKET_RUN:
+                continue
+        untimed_run = 0
         packet_duration = _decimal_or_none(packet.get("duration_time"))
         if packet_duration is None:
             # FFmpeg 5.1 (Debian 12) prints no packet duration for TrueHD:
@@ -1272,9 +1283,12 @@ def _packet_tail_duration(
 
 
 def _mean_packet_spacing(packets: Iterable[Any]) -> Decimal | None:
-    """The mean timestamp step of a packet list, or ``None`` without two."""
+    """The mean timestamp step of a packet list, or ``None`` without two.
 
-    count = 0
+    A packet without a timestamp still occupies its place in the step count.
+    """
+
+    count = timed = 0
     lowest = highest = Decimal(0)
     for packet in packets:
         if not isinstance(packet, Mapping):
@@ -1282,12 +1296,15 @@ def _mean_packet_spacing(packets: Iterable[Any]) -> Decimal | None:
         value = _decimal_or_none(packet.get("pts_time"))
         if value is None:
             value = _decimal_or_none(packet.get("dts_time"))
-        if value is None or not value.is_finite():
-            return None
-        lowest = value if not count else min(lowest, value)
-        highest = value if not count else max(highest, value)
         count += 1
-    if count < 2:
+        if value is None:
+            continue
+        if not value.is_finite():
+            return None
+        lowest = value if not timed else min(lowest, value)
+        highest = value if not timed else max(highest, value)
+        timed += 1
+    if timed < 2:
         return None
     spacing = (highest - lowest) / (count - 1)
     return spacing if spacing > 0 else None
