@@ -547,3 +547,55 @@ def test_stream_ordinals_cannot_be_negative() -> None:
         stream_payload_hash_command(
             Path("track.mkv"), stream_type="a", stream=-1
         )
+
+
+def test_parse_packet_timeline_interpolates_short_laced_audio_gap() -> None:
+    laced_final = {
+        "packets": [
+            {"pts_time": "0.000000", "dts_time": "0.000000", "size": "826"},
+            {"size": "888"},
+            {"pts_time": "0.002000", "dts_time": "0.002000", "size": "234"},
+        ]
+    }
+    unlaced_sidecar = {
+        "packets": [
+            {"pts_time": "0.042000", "dts_time": "0.042000", "size": "826"},
+            {"pts_time": "0.043000", "dts_time": "0.043000", "size": "888"},
+            {"pts_time": "0.044000", "dts_time": "0.044000", "size": "234"},
+        ]
+    }
+
+    with pytest.raises(ValueError, match="entry 2 has no PTS or DTS"):
+        parse_packet_timeline(laced_final)
+
+    final_tl = parse_packet_timeline(laced_final, allow_laced_gaps=True)
+    sidecar_tl = parse_packet_timeline(unlaced_sidecar, allow_laced_gaps=True)
+    assert [entry.pts_ms for entry in final_tl.entries] == [0, 1, 2]
+    assert [entry.dts_ms for entry in final_tl.entries] == [0, 1, 2]
+    verdict = compare_packet_timelines(sidecar_tl, final_tl)
+    assert verdict.passed
+
+
+def test_parse_packet_timeline_rejects_boundary_or_wide_laced_gaps() -> None:
+    leading = {
+        "packets": [
+            {"size": "826"},
+            {"pts_time": "0.001000", "dts_time": "0.001000", "size": "888"},
+        ]
+    }
+    trailing = {
+        "packets": [
+            {"pts_time": "0.000000", "dts_time": "0.000000", "size": "826"},
+            {"size": "888"},
+        ]
+    }
+    wide_gap = {
+        "packets": [
+            {"pts_time": "0.000000", "dts_time": "0.000000", "size": "826"},
+            {"size": "888"},
+            {"pts_time": "0.200000", "dts_time": "0.200000", "size": "234"},
+        ]
+    }
+    for doc in (leading, trailing, wide_gap):
+        with pytest.raises(ValueError, match="has no PTS or DTS"):
+            parse_packet_timeline(doc, allow_laced_gaps=True)
