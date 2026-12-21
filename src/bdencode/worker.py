@@ -8403,8 +8403,15 @@ class PipelineWorker:
                         record["final_hash_path"].read_text(encoding="utf-8"),
                         expected_stream_type=record["stream_type"],
                     )
-                    sidecar_timeline = parse_packet_timeline(record["sidecar_timeline_path"])
-                    final_timeline = parse_packet_timeline(record["final_timeline_path"])
+                    allow_laced = record["stream_type"] == "a"
+                    sidecar_timeline = parse_packet_timeline(
+                        record["sidecar_timeline_path"],
+                        allow_laced_gaps=allow_laced,
+                    )
+                    final_timeline = parse_packet_timeline(
+                        record["final_timeline_path"],
+                        allow_laced_gaps=allow_laced,
+                    )
                     timeline_verdict = compare_packet_timelines(
                         sidecar_timeline,
                         final_timeline,
@@ -8419,7 +8426,10 @@ class PipelineWorker:
                             record["reference_hash_path"].read_text(encoding="utf-8"),
                             expected_stream_type=record["stream_type"],
                         )
-                        reference_timeline = parse_packet_timeline(record["reference_timeline_path"])
+                        reference_timeline = parse_packet_timeline(
+                            record["reference_timeline_path"],
+                            allow_laced_gaps=allow_laced,
+                        )
                         extraction_payloads_match = (
                             reference_payload_sha256 == sidecar_payload_sha256
                         )

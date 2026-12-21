@@ -813,12 +813,70 @@ def _json_int(value: int | None) -> str:
     return "null" if value is None else str(value)
 
 
+_MAX_LACED_GAP_PACKETS = 16
+_MAX_LACED_STEP_NS = 20_000_000  # 20 ms per step
+
+
+def _fill_laced_audio_gaps(
+    pts_ns: array[int],
+    dts_ns: array[int],
+    missing_indexes: Sequence[int],
+) -> None:
+    """Interpolate interior packets whose container timestamp was omitted by lacing.
+
+    Matroska lacing (common on TrueHD access units) can leave an interior
+    packet with neither PTS nor DTS while its immediate neighbours carry valid
+    monotonic timestamps milliseconds apart.  Leading/trailing gaps, long runs
+    (> 16 consecutive packets), non-monotonic bounds, or wide gaps (> 20 ms per
+    step) are rejected with the original ValueError.
+    """
+
+    total = len(pts_ns)
+    pos = 0
+    while pos < len(missing_indexes):
+        run_start = missing_indexes[pos]
+        run_end = run_start
+        while pos + 1 < len(missing_indexes) and missing_indexes[pos + 1] == run_end + 1:
+            pos += 1
+            run_end = missing_indexes[pos]
+        pos += 1
+
+        run_len = run_end - run_start + 1
+        if run_start == 0 or run_end == total - 1 or run_len > _MAX_LACED_GAP_PACKETS:
+            raise ValueError(f"packet timeline entry {run_start + 1} has no PTS or DTS")
+        left_idx = run_start - 1
+        right_idx = run_end + 1
+        max_span = _MAX_LACED_STEP_NS * (run_len + 1)
+
+        filled_any = False
+        for series in (pts_ns, dts_ns):
+            left_val = series[left_idx]
+            right_val = series[right_idx]
+            if left_val == _ABSENT_NS or right_val == _ABSENT_NS:
+                continue
+            span = right_val - left_val
+            if span < 0 or span > max_span:
+                raise ValueError(
+                    f"packet timeline entry {run_start + 1} has no PTS or DTS"
+                )
+            for step in range(1, run_len + 1):
+                series[left_idx + step] = left_val + (span * step) // (run_len + 1)
+            filled_any = True
+        if not filled_any:
+            raise ValueError(f"packet timeline entry {run_start + 1} has no PTS or DTS")
+
+
 def parse_packet_timeline(
     document: Path | Mapping[str, Any] | str | bytes,
+    *,
+    allow_laced_gaps: bool = False,
 ) -> PacketTimelineFingerprint:
     """Parse and normalize a complete ffprobe packet timeline.
 
     Give a long track as its file: only then is it read packet by packet.
+    When ``allow_laced_gaps`` is true (used for audio tracks), short interior
+    runs of packets lacking both PTS and DTS due to Matroska lacing are
+    linearly interpolated from their immediately surrounding packets.
     """
 
     try:
@@ -834,6 +892,7 @@ def parse_packet_timeline(
     # Nanoseconds first: the shared origin is known only after the last packet.
     pts_ns, dts_ns, duration_ns = array("q"), array("q"), array("q")
     sizes = array("i")
+    missing_both: list[int] = []
     for index, packet in enumerate(packets, start=1):
         if not isinstance(packet, Mapping):
             raise ValueError(f"packet timeline entry {index} is invalid")
@@ -843,7 +902,9 @@ def parse_packet_timeline(
             packet.get("duration_time"), field="duration"
         )
         if pts is None and dts is None:
-            raise ValueError(f"packet timeline entry {index} has no PTS or DTS")
+            if not allow_laced_gaps:
+                raise ValueError(f"packet timeline entry {index} has no PTS or DTS")
+            missing_both.append(index - 1)
         if duration is not None and duration < 0:
             raise ValueError(f"packet timeline entry {index} has negative duration")
         size = packet.get("size")
@@ -866,6 +927,9 @@ def parse_packet_timeline(
             sizes.append(parsed_size)
         except OverflowError as exc:
             raise ValueError(f"packet timeline entry {index} is out of range") from exc
+
+    if missing_both:
+        _fill_laced_audio_gaps(pts_ns, dts_ns, missing_both)
 
     # One shared origin removes only the legitimate mux-wide --sync offset.
     # Normalizing PTS and DTS independently would hide a changed composition /
