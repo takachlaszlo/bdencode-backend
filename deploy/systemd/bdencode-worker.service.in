@@ -41,6 +41,9 @@ PrivateDevices=true
 # without one the crop scan decodes on the CPU.
 ProtectSystem=strict
 ProtectHome=read-only
+# Wine (eac3to for remuxes) creates its server folder in /run/user/<uid> when
+# that exists, which ProtectHome makes read-only; hidden, it uses /tmp instead.
+InaccessiblePaths=-/run/user
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
