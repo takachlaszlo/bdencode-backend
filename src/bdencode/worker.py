@@ -2080,6 +2080,11 @@ _UNKNOWN_STREAM_RE = re.compile(
     r"^\s*Stream #0:(\d+)(?:\[[^\]]+\])?:\s*Unknown:\s*none\b"
 )
 _MAPPED_STREAM_RE = re.compile(r"^\s*Stream #0:(\d+)\s*->\s*#")
+# A stream FFmpeg only meets while it reads, after it has listed the input's.
+_LATE_STREAM_RE = re.compile(
+    r"^\[mpegts @ 0x[0-9a-fA-F]+\]\s*New \(null\) stream 0:(\d+) at pos:"
+)
+_LISTED_STREAM_RE = re.compile(r"^\s*Stream #0:(\d+)(?:\[[^\]]+\])?(?:\([^)]*\))?:\s")
 _PACKET_CORRUPT_STREAM_RE = re.compile(
     r"^(\[mpegts @ 0x[0-9a-fA-F]+\])\s*Packet corrupt \(stream = (\d+),"
 )
@@ -2092,7 +2097,11 @@ _PES_MISMATCH_RE = re.compile(
 
 
 def _strip_unmapped_unknown_stream_lines(text: str) -> str:
-    """Drop ffmpeg probe noise belonging only to an unmapped ``Unknown: none`` stream.
+    """Drop ffmpeg probe noise belonging only to a stream that is not a track.
+
+    That is an unmapped ``Unknown: none`` stream, or one that appears only
+    while FFmpeg reads (``New (null) stream``, e.g. in the last bytes of a
+    clip) and is neither listed with the input nor mapped.
 
     Some UHD Blu-ray playlists carry a dummy MPEG-TS stream (typically PID
     ``0x1fff``) that ffmpeg reports as ``Unknown: none`` and never maps into
@@ -2108,13 +2117,23 @@ def _strip_unmapped_unknown_stream_lines(text: str) -> str:
         for line in lines
         if (match := _UNKNOWN_STREAM_RE.match(line)) is not None
     }
-    if not unknown:
-        return text
     mapped = {
         match.group(1)
         for line in lines
         if (match := _MAPPED_STREAM_RE.match(line)) is not None
     }
+    late = {
+        match.group(1)
+        for line in lines
+        if (match := _LATE_STREAM_RE.match(line)) is not None
+    }
+    # Without a stream mapping there is no telling what a late stream was.
+    if late and mapped:
+        unknown |= late - {
+            match.group(1)
+            for line in lines
+            if (match := _LISTED_STREAM_RE.match(line)) is not None
+        }
     ignored = unknown - mapped
     if not ignored:
         return text
