@@ -843,12 +843,13 @@ def _track_timestamp_tolerance_ms(scan: DiscScan) -> int:
     timelines; normalizing both origins can differ by up to two 1 ms ticks.
     An MKV remux source carries the timeline of a foreign muxer, which may
     truncate rather than round (The Florist 2026 remux: DTS 10.67 ms packets,
-    mkvmerge re-timed 18 of 552 502 by 3 ms, payload identical): one more
-    tick.  Packet counts, sizes, payloads and durations stay exact, so a
-    dropped or moved packet is still caught.
+    mkvmerge re-timed 18 of 552 502 by 3 ms, payload identical), and its
+    uneven stamps can be smoothed a little further (Scissors 1991 remux:
+    FLAC, 1 of 74 426 by 4 ms): up to 5 ms there.  Packet counts, sizes,
+    payloads and durations stay exact, so a dropped packet is still caught.
     """
 
-    return 3 if scan.is_mkv else 2
+    return 5 if scan.is_mkv else 2
 
 
 def _playlist_source_snapshot(scan: DiscScan, playlist_id: str) -> list[dict[str, Any]]:

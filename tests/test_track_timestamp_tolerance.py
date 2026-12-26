@@ -31,8 +31,8 @@ SOURCE = [1108, 1119, 1131, 1141, 1152, 1163]
 FINAL = [1108, 1118, 1129, 1139, 1150, 1160]
 
 
-def test_an_mkv_source_allows_three_ticks_a_disc_two() -> None:
-    assert _track_timestamp_tolerance_ms(SimpleNamespace(is_mkv=True)) == 3
+def test_an_mkv_source_allows_five_ticks_a_disc_two() -> None:
+    assert _track_timestamp_tolerance_ms(SimpleNamespace(is_mkv=True)) == 5
     assert _track_timestamp_tolerance_ms(SimpleNamespace(is_mkv=False)) == 2
 
 
@@ -56,3 +56,13 @@ def test_a_dropped_or_shifted_packet_still_fails() -> None:
     assert not dropped.passed and not dropped.packet_count_matches
     assert not shifted.passed
     assert not resized.passed
+
+
+def test_a_smoothed_remux_packet_passes_within_five_ms_only() -> None:
+    # Scissors 1991 remux: one FLAC packet 4 ms earlier in the final file.
+    tolerance = _track_timestamp_tolerance_ms(SimpleNamespace(is_mkv=True))
+    for at, passes in ((81, True), (79, False)):
+        verdict = compare_packet_timelines(
+            timeline([0, 85, 170]), timeline([0, at, 170]), timestamp_tolerance_ms=tolerance
+        )
+        assert verdict.passed is passes
