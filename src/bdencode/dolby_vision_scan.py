@@ -126,7 +126,7 @@ def detect_dolby_vision_layers(
 ) -> DiscScan:
     """Mark the playlists of a dual-layer Dolby Vision UHD disc; leave everything else unchanged.
 
-    Only the main playlists are probed (the recommended one and any at least half as long), and only
+    Only the main playlists are probed (the recommended ones and any at least half as long), and only
     UHD discs: a few seconds of copying per candidate, not a second scan of the disc.
     """
 
@@ -141,7 +141,8 @@ def detect_dolby_vision_layers(
     updated: list[PlaylistCandidate] = []
     for playlist in scan.playlists:
         candidates = enhancement_layer_candidates(playlist)
-        if not candidates or playlist.duration_seconds < longest * 0.5:
+        # A recommended playlist is always probed: a longer one must not hide the film's layer.
+        if not candidates or not (playlist.recommended or playlist.duration_seconds >= longest * 0.5):
             updated.append(playlist)
             continue
         for ordinal, stream in candidates:

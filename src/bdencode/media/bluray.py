@@ -1240,12 +1240,24 @@ class BluRayScanner:
             return playlists
         from dataclasses import replace
 
-        longest = max(playlists, key=lambda item: item.duration_seconds)
+        # A playlist that replays a few clips over and over (menu loop, decoy)
+        # can be far longer than the film; it is listed but never recommended.
+        loops = {item.playlist_id for item in playlists if _replays_clips(item)}
+        if len(loops) == len(playlists):
+            loops = set()
+        longest = max(
+            (item for item in playlists if item.playlist_id not in loops),
+            key=lambda item: item.duration_seconds,
+        )
         if content is ContentKind.SERIES:
             # Disc authors number episode playlists in viewing order; ordering
             # by runtime would label the shortest episode "1" regardless.
             episodes = sorted(
-                (item for item in playlists if item.duration_seconds >= 10 * 60),
+                (
+                    item
+                    for item in playlists
+                    if item.duration_seconds >= 10 * 60 and item.playlist_id not in loops
+                ),
                 key=lambda item: item.playlist_id,
             )
             episode_map = {
@@ -1256,18 +1268,27 @@ class BluRayScanner:
                     item,
                     episode_number=item.episode_number
                     or episode_map.get(item.playlist_id),
-                    recommended=item.recommended or item.playlist_id in episode_map,
+                    recommended=item.playlist_id not in loops
+                    and (item.recommended or item.playlist_id in episode_map),
                 )
                 for item in playlists
             ]
         return [
             replace(
                 item,
-                recommended=item.recommended or item.playlist_id == longest.playlist_id,
+                recommended=item.playlist_id not in loops
+                and (item.recommended or item.playlist_id == longest.playlist_id),
             )
             for item in playlists
         ]
 
+
+
+def _replays_clips(playlist: PlaylistCandidate) -> bool:
+    """Whether most of a playlist's segments repeat a clip it already played."""
+
+    clips = [segment.clip_id for segment in playlist.segments]
+    return len(clips) >= 8 and len(set(clips)) * 4 <= len(clips)
 
 
 # Bits 7-6 of the LPCM header's fourth byte (FFmpeg's pcm-bluray.c).
