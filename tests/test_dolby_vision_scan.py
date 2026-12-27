@@ -190,3 +190,10 @@ def test_a_full_enhancement_layer_is_flagged_as_dropped_and_profile_8_keeps_the_
         dolby_vision_el_ordinal=1,
     )
     assert single.el_video_ordinal is None  # an 8.x source carries its RPUs in the base layer
+
+
+def test_a_longer_recommended_playlist_does_not_hide_the_films_layer(tmp_path: Path) -> None:
+    # Devil in a Blue Dress UHD: a 267-minute loop next to the 101-minute film.
+    probe = Probe({1: SUMMARY_MEL}, tmp_path)
+    result = detect(scan_of(playlist("00001", 101.5), playlist("00021", 266.9)), probe, tmp_path)
+    assert all(item.video_streams[0].video.dolby_vision for item in result.playlists)
