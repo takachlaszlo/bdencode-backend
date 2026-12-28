@@ -14,7 +14,7 @@ from bdencode.dolby_vision_scan import (
     parse_layer_summary,
     with_dolby_vision_layer,
 )
-from bdencode.hdr_dynamic import DynamicHdrError, DynamicHdrMode, resolve_dynamic_hdr
+from bdencode.hdr_dynamic import DynamicHdrError, DynamicHdrMode, DynamicHdrPlan, resolve_dynamic_hdr
 from bdencode.media.bluray import (
     ContentKind,
     DiscKind,
@@ -169,7 +169,7 @@ def test_the_plan_for_a_profile_7_disc_reads_the_rpu_from_the_enhancement_layer(
     assert plan.mode is DynamicHdrMode.DOLBY_VISION and plan.convert_mode == 2 and plan.el_video_ordinal == 1
     assert "FEL" not in plan.reason
 
-    from bdencode.hdr_dynamic import DynamicHdrPlan, dovi_extract_commands
+    from bdencode.hdr_dynamic import dovi_extract_commands
 
     assert DynamicHdrPlan.from_dict(plan.to_dict()) == plan
     source, extract = dovi_extract_commands(Path("ref.mkv"), Path("rpu.bin"), plan)
@@ -177,13 +177,22 @@ def test_the_plan_for_a_profile_7_disc_reads_the_rpu_from_the_enhancement_layer(
     assert extract[:4] == ["dovi_tool", "-m", "2", "-c"] and extract[-4:] == ["extract-rpu", "-o", "rpu.bin", "-"]
 
 
-def test_a_full_enhancement_layer_is_flagged_as_dropped_and_profile_8_keeps_the_base_layer() -> None:
+def test_a_full_enhancement_layer_is_composed_and_profile_8_keeps_the_base_layer() -> None:
     fel = resolve_dynamic_hdr(
         DynamicHdrMode.DOLBY_VISION, encoder="x265", hdr10_enabled=True, progressive=True, crop_enabled=False,
         dolby_vision=True, dolby_vision_profile=7, hdr10_base_layer=True, hdr10_plus=False,
         dolby_vision_el_ordinal=1, dolby_vision_el_type="FEL",
     )
-    assert "FEL" in fel.reason and "dropped" in fel.reason
+    assert fel.compose_el and "FEL" in fel.reason and "composed" in fel.reason
+    assert DynamicHdrPlan.from_dict(fel.to_dict()) == fel
+    # Both layers in one track (an MKV source): the enhancement layer cannot be read on its own.
+    joined = resolve_dynamic_hdr(
+        DynamicHdrMode.DOLBY_VISION, encoder="x265", hdr10_enabled=True, progressive=True, crop_enabled=False,
+        dolby_vision=True, dolby_vision_profile=7, hdr10_base_layer=True, hdr10_plus=False,
+        dolby_vision_el_type="FEL",
+    )
+    assert not joined.compose_el and "dropped" in joined.reason
+    assert "compose_el" not in joined.to_dict()  # checkpoints of earlier releases stay valid
     single = resolve_dynamic_hdr(
         DynamicHdrMode.DOLBY_VISION, encoder="x265", hdr10_enabled=True, progressive=True, crop_enabled=False,
         dolby_vision=True, dolby_vision_profile=8, hdr10_base_layer=True, hdr10_plus=False,

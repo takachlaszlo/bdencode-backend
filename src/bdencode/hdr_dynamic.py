@@ -80,6 +80,9 @@ class DynamicHdrPlan:
     # Profile 7 discs keep the RPUs in a secondary video stream: its ordinal among the video streams of
     # the reference (None: the base layer, ordinal 0).
     el_video_ordinal: int | None = None
+    # Full enhancement layer (FEL): its picture data is composed into the encoder's input, because a
+    # profile 8.1 output has no second layer to carry it.
+    compose_el: bool = False
 
     @property
     def retained(self) -> bool:
@@ -101,6 +104,8 @@ class DynamicHdrPlan:
             "convert_mode": self.convert_mode,
             "crop_active_area": self.crop_active_area,
             "el_video_ordinal": self.el_video_ordinal,
+            # Present only when set, so the encode checkpoints of earlier releases stay valid.
+            **({"compose_el": True} if self.compose_el else {}),
         }
 
     @classmethod
@@ -112,6 +117,7 @@ class DynamicHdrPlan:
             convert = raw.get("convert_mode")
             crop = raw.get("crop_active_area", False)
             ordinal = raw.get("el_video_ordinal")
+            compose = raw.get("compose_el", False)
             if (
                 profile is not None
                 and type(profile) is not int
@@ -120,6 +126,9 @@ class DynamicHdrPlan:
                 or ordinal is not None
                 and type(ordinal) is not int
                 or type(crop) is not bool
+                or type(compose) is not bool
+                or compose
+                and ordinal is None
             ):
                 raise ValueError("wrong field type")
             return cls(
@@ -130,6 +139,7 @@ class DynamicHdrPlan:
                 convert_mode=convert,
                 crop_active_area=crop,
                 el_video_ordinal=ordinal,
+                compose_el=compose,
             )
         except (KeyError, ValueError) as exc:
             raise DynamicHdrError(
@@ -207,8 +217,14 @@ def resolve_dynamic_hdr(
                 "to profile 8.1 (only profiles 7 and 8 can)",
             )
         reason = "source carries a Dolby Vision RPU convertible to profile 8.1"
+        compose = False
         if dolby_vision_profile == 7 and dolby_vision_el_type == "FEL":
-            reason += "; the full enhancement layer (FEL) is not part of profile 8.1 and is dropped"
+            compose = dolby_vision_el_ordinal is not None
+            reason += (
+                "; the full enhancement layer (FEL) is composed into the picture"
+                if compose
+                else "; the full enhancement layer (FEL) is not part of profile 8.1 and is dropped"
+            )
         return DynamicHdrPlan(
             requested,
             DynamicHdrMode.DOLBY_VISION,
@@ -217,6 +233,7 @@ def resolve_dynamic_hdr(
             convert_mode=2 if dolby_vision_profile == 7 else None,
             crop_active_area=crop_enabled,
             el_video_ordinal=dolby_vision_el_ordinal if dolby_vision_profile == 7 else None,
+            compose_el=compose,
         )
 
     if requested is DynamicHdrMode.HDR10PLUS:

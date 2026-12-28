@@ -600,3 +600,37 @@ def test_a_rounded_sync_offset_never_puts_the_first_packet_below_zero() -> None:
     assert plan.track_sync_offsets_ms == (Decimal(0),)
     assert plan.expected_start_seconds[1] == Decimal("0.0006")
     assert all(start >= 0 for start in plan.expected_start_seconds)
+
+
+def test_a_full_enhancement_layer_is_composed_before_the_crop(tmp_path: Path) -> None:
+    plan = ReferenceScriptPlan(
+        Path("source.mkv"),
+        tmp_path / "index",
+        tmp_path / "source.vpy",
+        crop=Crop(0, 42, 0, 42),
+        sample_windows=((100, 48),),
+        enhancement_track=1,
+    )
+    script = render_reference_script(plan)
+    order = [
+        "stream_index=0",
+        "stream_index=1",
+        "el.num_frames != src.num_frames",
+        "core.placebo.Tonemap(",
+        "CropRel",
+        'dither_type="error_diffusion"',
+        "src.get_frame(76)",
+        "src[100:148]",
+    ]
+    assert [script.index(item) for item in order] == sorted(script.index(item) for item in order)
+    assert "index-track1.lwi" in script  # the layers never share an index file
+    assert script_record(plan, script)["enhancement_track"] == 1
+
+    plain = ReferenceScriptPlan(Path("source.mkv"), tmp_path / "index", tmp_path / "source.vpy")
+    assert "placebo" not in render_reference_script(plain)
+    assert "enhancement_track" not in script_record(plain, "")
+    with pytest.raises(ValueError, match="progressive"):
+        ReferenceScriptPlan(
+            Path("s.mkv"), tmp_path / "i", tmp_path / "s.vpy",
+            temporal_filter=TemporalFilter.IVTC_TFF, enhancement_track=1,
+        )

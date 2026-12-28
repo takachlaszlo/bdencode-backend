@@ -543,7 +543,7 @@ sudo flock -x "$installer_apt_lock" apt-get \
     -o Dir::Etc::preferencesparts=/dev/null \
     install -y --no-install-recommends --no-upgrade \
     build-essential ca-certificates curl ffmpeg fonts-dejavu-core git libbluray-bin libbluray-dev \
-    dpkg-repack man-db mediainfo lsdvd meson mkvtoolnix nasm ninja-build openssh-client p7zip-full pkg-config \
+    dpkg-repack man-db mediainfo lsdvd meson mkvtoolnix mesa-vulkan-drivers nasm ninja-build openssh-client p7zip-full pkg-config \
     python3-pip python3-venv sqlite3 tesseract-ocr tesseract-ocr-eng tesseract-ocr-hun \
     util-linux x264 x265 xxd
 
@@ -595,7 +595,7 @@ install -d -m 0750 "$tool_config"
 XDG_CONFIG_HOME="$tool_config" "$tool_release/bin/vapoursynth" config
 XDG_CONFIG_HOME="$tool_config" "$tool_release/bin/vspipe" --version
 XDG_CONFIG_HOME="$tool_config" "$tool_release/bin/python" -c \
-    'from vapoursynth import core; assert all(hasattr(core,n) for n in ("bs","lsmas","bwdif","vivtc","resize"))'
+    'from vapoursynth import core; assert all(hasattr(core,n) for n in ("bs","lsmas","bwdif","vivtc","placebo","resize"))'
 
 # Keep the native scanner inside the immutable tool release.  It still uses
 # Debian's libbluray, whose complete package transaction is now rollbackable.
