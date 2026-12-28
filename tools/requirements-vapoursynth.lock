@@ -5,3 +5,4 @@ vapoursynth-bestsource==20.0
 vapoursynth-lsmas==1310.0.0.0
 vapoursynth-bwdif==5.1
 vapoursynth-vivtc==2.0
+vs-placebo==2.0.5

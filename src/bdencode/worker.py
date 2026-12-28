@@ -42,7 +42,12 @@ from .audio import (
 )
 from .chapters import render_matroska_chapters
 from .config import ConfigurationError, Settings
-from .capabilities import capability_snapshot, dynamic_hdr_support, remux_support
+from .capabilities import (
+    capability_snapshot,
+    dynamic_hdr_support,
+    fel_composition_support,
+    remux_support,
+)
 from .crf_search import (
     STATUS_BEST_EFFORT,
     STATUS_MAX_CRF,
@@ -5235,6 +5240,46 @@ class PipelineWorker:
             **options,
         )
 
+    @staticmethod
+    def _enhancement_track(paths: JobPaths) -> int | None:
+        """The FEL track the reviewed reference script composes, if any.
+
+        The recorded script decides, not a new resolution of the selection: a
+        sample or comparison script must show exactly the encoder's picture.
+        """
+
+        record = json.loads(
+            (paths.work / "reference-script.json").read_text(encoding="utf-8")
+        )
+        track = record.get("enhancement_track")
+        return track if type(track) is int else None
+
+    @staticmethod
+    def _settle_fel_composition(
+        plan: DynamicHdrPlan, requested: DynamicHdrMode
+    ) -> DynamicHdrPlan:
+        """Refuse (or in ``auto`` mode drop) a FEL this host cannot compose."""
+
+        if not plan.compose_el:
+            return plan
+        support = fel_composition_support()
+        if support["available"]:
+            return plan
+        problem = (
+            "this host cannot compose the Dolby Vision full enhancement layer (FEL); "
+            f"it needs vs-placebo and a Vulkan driver: {support['error']}"
+        )
+        if requested is not DynamicHdrMode.AUTO:
+            raise ReviewRequired(
+                problem, details={"code": "dynamic_hdr_fel_unavailable", "support": support}
+            )
+        return replace(
+            plan,
+            compose_el=False,
+            reason="source carries a Dolby Vision RPU convertible to profile 8.1; "
+            f"the enhancement layer is dropped: {problem}",
+        )
+
     def _source_index_plan(self, paths: JobPaths) -> ReferenceScriptPlan:
         """A script with exactly the reference script's source call, nothing after it.
 
@@ -6297,6 +6342,7 @@ class PipelineWorker:
                 f"dynamic HDR retention is not possible: {exc}",
                 details={"code": f"dynamic_hdr_{exc.code}"},
             ) from exc
+        dynamic_plan = self._settle_fel_composition(dynamic_plan, selection.dynamic_hdr)
         plan_request = EncodeRequest(
             scan=scan,
             playlist_id=selection.playlist_id,
@@ -6338,6 +6384,9 @@ class PipelineWorker:
             script_path=paths.script,
             temporal_filter=selection.temporal_filter,
             crop=selection.crop,
+            enhancement_track=(
+                dynamic_plan.el_video_ordinal if dynamic_plan.compose_el else None
+            ),
         )
         content = render_reference_script(script_plan)
         script_inputs = {
@@ -6677,6 +6726,7 @@ class PipelineWorker:
             temporal_filter=selection.temporal_filter,
             crop=selection.crop,
             sample_windows=tuple((w.start_frame, w.frame_count) for w in windows),
+            enhancement_track=self._enhancement_track(paths),
         )
         sample_content = render_reference_script(sample_plan)
         atomic_write_text(sample_script, sample_content)
@@ -9879,6 +9929,7 @@ class PipelineWorker:
             temporal_filter=selection.temporal_filter,
             crop=selection.crop,
             sample_windows=window_pairs,
+            enhancement_track=self._enhancement_track(paths),
         )
         # The final MKV is already cropped and filtered; L-SMASH indexes it in
         # seconds where BestSource would decode the whole file.

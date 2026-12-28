@@ -190,6 +190,45 @@ def remux_support() -> dict[str, object]:
     }
 
 
+# One small frame through the filter that composes a FEL: it proves the plugin, a libplacebo that knows
+# the enhancement layer, and a working Vulkan driver (Mesa's software driver counts).
+_FEL_PROBE = (
+    "from vapoursynth import core, YUV444P16; "
+    "assert 'dovi_el' in core.placebo.Tonemap.signature, 'vs-placebo is too old'; "
+    "clip = core.std.BlankClip(format=YUV444P16, width=64, height=64, length=1); "
+    "core.placebo.Tonemap(clip, src_csp=1, dst_csp=1).get_frame(0).close()"
+)
+
+
+def fel_composition_support() -> dict[str, object]:
+    """Whether this host can compose a Dolby Vision full enhancement layer."""
+
+    vspipe = shutil.which("vspipe")
+    python = Path(vspipe).with_name("python") if vspipe else None
+    if python is None or not python.is_file():
+        return {"available": False, "error": "the VapourSynth tool environment is missing"}
+    try:
+        completed = subprocess.run(
+            [str(python), "-c", _FEL_PROBE],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"available": False, "error": type(exc).__name__}
+    if completed.returncode == 0:
+        return {"available": True, "error": None}
+    lines = completed.stderr.strip().splitlines()
+    return {
+        "available": False,
+        "error": lines[-1][:300] if lines else f"exit code {completed.returncode}",
+    }
+
+
 def dynamic_hdr_support(
     runner: CommandRunner | None = None,
 ) -> dict[str, dict[str, object]]:

@@ -580,3 +580,53 @@ def test_profile_7_reads_the_rpu_from_the_enhancement_layer_and_reports_the_plan
     assert source[source.index("-map") + 1] == "0:v:1"  # the enhancement layer, not the base layer
     assert extract[:3] == ("dovi_tool", "-m", "2")
     assert prepared.state is JobState.ENCODING
+
+
+def test_a_full_enhancement_layer_is_composed_into_every_reference_script(
+    context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        worker_module, "fel_composition_support", lambda: {"available": True, "error": None}
+    )
+    runner = HdrRunner()
+    database, settings, worker, _uhd, job = uhd_job_with_enhancement_layer(
+        context, runner, el_type="FEL"
+    )
+    ready = database.set_selection(job.id, selection_with("dolby_vision"))
+
+    prepared = worker.process_one_stage(ready)
+
+    assert prepared.state is JobState.ENCODING
+    paths = JobPaths.create(settings, job.id)
+    script = paths.script.read_text("utf-8")
+    assert "stream_index=1" in script and "dovi_el=el" in script
+    record = json.loads((paths.work / "reference-script.json").read_text("utf-8"))
+    assert record["enhancement_track"] == 1
+    # The sample and comparison scripts follow the recorded script.
+    assert worker._enhancement_track(paths) == 1
+    report = json.loads((paths.analysis / "dynamic-hdr.json").read_text("utf-8"))
+    assert report["plan"]["compose_el"] is True
+
+
+def test_a_host_that_cannot_compose_asks_and_auto_continues_without_the_layer(
+    context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        worker_module,
+        "fel_composition_support",
+        lambda: {"available": False, "error": "no Vulkan device"},
+    )
+    runner = HdrRunner()
+    database, settings, worker, _uhd, job = uhd_job_with_enhancement_layer(
+        context, runner, el_type="FEL"
+    )
+    explicit = database.set_selection(job.id, selection_with("dolby_vision"))
+    assert worker.process_job(explicit).state is JobState.NEEDS_REVIEW
+
+    automatic = database.set_selection(job.id, selection_with("auto"))
+    assert worker.process_one_stage(automatic).state is JobState.ENCODING
+    paths = JobPaths.create(settings, job.id)
+    assert "placebo" not in paths.script.read_text("utf-8")
+    assert worker._enhancement_track(paths) is None
+    report = json.loads((paths.analysis / "dynamic-hdr.json").read_text("utf-8"))
+    assert report["status"] == "retained" and "no Vulkan device" in report["plan"]["reason"]
